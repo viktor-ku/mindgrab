@@ -90,3 +90,22 @@ test("only a theme chosen here while signed out is given to an account", () => {
   expect(seedTheme()).toBe("dark");
   expect(storage.has(THEME_FROM_ACCOUNT_KEY)).toBe(false);
 });
+
+test("an account's theme is never left looking like one chosen here", () => {
+  applyTheme("dark");
+  // Storage fills up once the mark is written: the theme stays the old one,
+  // marked as an account's, so it is not given away after a reload.
+  let writes = 0;
+  const setItem = localStorage.setItem;
+  localStorage.setItem = (key: string, value: string) => {
+    if (++writes > 1) throw new Error("full");
+    setItem(key, value);
+  };
+  try {
+    applyTheme("light", "account");
+  } finally {
+    localStorage.setItem = setItem;
+  }
+  expect(storage.get(THEME_FROM_ACCOUNT_KEY)).toBe("1");
+  expect(storage.get(THEME_KEY)).toBe("dark");
+});

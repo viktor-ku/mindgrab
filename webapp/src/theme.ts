@@ -52,11 +52,14 @@ export function applyTheme(next: Theme, from: "here" | "account" = "here") {
   setTheme(next);
   wear(next);
   fromAccount = from === "account";
+  // The mark is set before an account's theme is stored, and dropped only
+  // after this browser's own is, so a write that fails halfway never leaves
+  // an account's theme looking like one chosen here.
   try {
+    if (fromAccount) localStorage.setItem(THEME_FROM_ACCOUNT_KEY, "1");
     if (next === "system") localStorage.removeItem(THEME_KEY);
     else localStorage.setItem(THEME_KEY, next);
-    if (fromAccount) localStorage.setItem(THEME_FROM_ACCOUNT_KEY, "1");
-    else localStorage.removeItem(THEME_FROM_ACCOUNT_KEY);
+    if (!fromAccount) localStorage.removeItem(THEME_FROM_ACCOUNT_KEY);
   } catch {
     // Storage is unavailable: the theme holds until the page reloads.
   }
