@@ -89,7 +89,7 @@ import type {
   SavingPreferences,
 } from "./preferences";
 import { bindTextarea, composing } from "./text-binding";
-import { applyTheme, theme } from "./theme";
+import { applyTheme, seedTheme, theme } from "./theme";
 import type { Theme } from "./theme";
 import {
   ProjectRepository,
@@ -1554,23 +1554,36 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         previous ?? NO_PREFERENCES,
     };
   });
+  // The person's own preferences for all maps, such as the theme, belong to
+  // the workspace: the signed-in account's, even while a map made before
+  // sign-in is open.
+  const ownQuery = createQuery(() => {
+    const owner = workspace();
+    return {
+      queryKey: [...preferencesKey(owner), null],
+      queryFn: () => owner.preferences.levels(),
+      placeholderData: (previous?: PreferenceLevels) =>
+        previous ?? NO_PREFERENCES,
+    };
+  });
   // Changes from other tabs, and from the cloud, come through the repository.
   createEffect(() => {
-    const owner = activeOwner();
-    onCleanup(
-      owner.onPreferenceChange(
-        () =>
-          void queryClient.invalidateQueries({
-            queryKey: preferencesKey(owner),
-          }),
-      ),
-    );
+    for (const owner of new Set([activeOwner(), workspace()]))
+      onCleanup(
+        owner.onPreferenceChange(
+          () =>
+            void queryClient.invalidateQueries({
+              queryKey: preferencesKey(owner),
+            }),
+        ),
+      );
   });
   const preferenceLevels = () => preferenceQuery.data ?? NO_PREFERENCES;
   const preferences = createMemo(() => resolvePreferences(preferenceLevels()));
   const saving = () => savingOf(preferences());
   // The signed-in account's own repository sends what changed here and takes
-  // what changed elsewhere; again on focus and when back online.
+  // what changed elsewhere; again on focus and when back online. It is the
+  // workspace, whichever map is open.
   const syncedAccount = (owner: ProjectRepository) => {
     const state = account();
     const userId =
@@ -1581,10 +1594,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       : undefined;
   };
   createQuery(() => {
-    const owner = activeOwner();
+    const owner = workspace();
     const userId = syncedAccount(owner);
     return {
-      queryKey: [...preferencesSyncKey(owner), userId ?? null],
+      // Again when the open map moves into the account, bringing its own.
+      queryKey: [
+        ...preferencesSyncKey(owner),
+        userId ?? null,
+        activeOwner().names.catalog,
+      ],
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         if (userId === undefined) return false;
         await syncAccountPreferences(
@@ -1592,7 +1610,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           new LoroApi(undefined, undefined, userId, queryClient),
           signal,
           analyticsEnabled ? untrack(consent) : "pending",
-          untrack(theme),
+          untrack(seedTheme),
         );
         return true;
       },
@@ -1614,7 +1632,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Shows changes at once, before they are stored.
   async function showPreferenceChanges(
     owner: ProjectRepository,
-    projectId: string,
+    projectId: string | null,
     changes: PreferenceChanges,
   ) {
     const queryKey = [...preferencesKey(owner), projectId];
@@ -1631,7 +1649,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       changes,
     }: {
       owner: ProjectRepository;
-      projectId: string;
+      projectId: string | null;
       changes: PreferenceChanges;
     }) => owner.preferences.change(changes),
     onMutate: ({ owner, projectId, changes }) =>
@@ -1705,19 +1723,28 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   );
   // The theme is the person's, on every map: one chosen on another device, or
   // by another tab, is worn here. Where none is chosen the browser keeps the
-  // theme it has, and a signed-in account takes that one on its next sync.
+  // theme it has, and a signed-in account takes that one on its next sync if
+  // it was chosen here signed out (see seedTheme).
   // While a choice made here is still being stored, what is read back may be
   // the one before it, and is not worn.
+  const themeFrom = () =>
+    syncedAccount(workspace()) === undefined ? "here" : "account";
   createEffect(() => {
-    if (preferenceQuery.isPlaceholderData || preferenceMutation.isPending)
-      return;
-    const chosen = preferenceLevels().global.theme;
-    if (chosen && chosen !== untrack(theme)) applyTheme(chosen);
+    if (ownQuery.isPlaceholderData || preferenceMutation.isPending) return;
+    const chosen = ownQuery.data?.global.theme;
+    const from = themeFrom();
+    // An account's theme already worn here becomes the account's too.
+    const adopt = from === "account" && untrack(seedTheme) !== "system";
+    if (chosen && (chosen !== untrack(theme) || adopt))
+      applyTheme(chosen, from);
   });
   function chooseTheme(chosen: Theme) {
-    applyTheme(chosen);
-    changePreferences({
-      set: [preferenceRow("global", null, "theme", chosen)],
+    const owner = workspace();
+    applyTheme(chosen, themeFrom());
+    preferenceMutation.mutate({
+      owner,
+      projectId: null,
+      changes: { set: [preferenceRow("global", null, "theme", chosen)] },
     });
   }
   // Which maps the preferences dialog's Saving, Colors and Connections edit,

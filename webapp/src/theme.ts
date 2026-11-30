@@ -12,6 +12,9 @@ import type { Theme } from "./generated/mindgrab-state/model";
 // reads the same key.
 export type { Theme };
 export const THEME_KEY = "mindgrab/theme";
+// Set while the theme worn here is an account's: taken from one, or chosen
+// while signed in. Such a theme is never given to another account.
+export const THEME_FROM_ACCOUNT_KEY = "mindgrab/theme-from-account";
 
 function remembered(): Theme {
   try {
@@ -29,19 +32,39 @@ function wear(theme: Theme) {
   else root.setAttribute("data-theme", theme);
 }
 
+function rememberedFromAccount() {
+  try {
+    return localStorage.getItem(THEME_FROM_ACCOUNT_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
 const [theme, setTheme] = createSignal<Theme>(remembered());
+let fromAccount = rememberedFromAccount();
 // A page that loaded without public/theme.js still starts in its theme.
 wear(theme());
 // The theme this browser wears.
 export { theme };
 
-export function applyTheme(next: Theme) {
+// Wears a theme: one chosen here while signed out, or an account's.
+export function applyTheme(next: Theme, from: "here" | "account" = "here") {
   setTheme(next);
   wear(next);
+  fromAccount = from === "account";
   try {
     if (next === "system") localStorage.removeItem(THEME_KEY);
     else localStorage.setItem(THEME_KEY, next);
+    if (fromAccount) localStorage.setItem(THEME_FROM_ACCOUNT_KEY, "1");
+    else localStorage.removeItem(THEME_FROM_ACCOUNT_KEY);
   } catch {
     // Storage is unavailable: the theme holds until the page reloads.
   }
+}
+
+// What an account with no theme takes from this browser: the theme chosen
+// here while signed out. One that came from an account stays with it, so
+// whoever signs in next on a shared browser does not get it.
+export function seedTheme(): Theme {
+  return fromAccount ? "system" : theme();
 }

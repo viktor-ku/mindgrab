@@ -193,7 +193,8 @@ export function levelRows(
 // The levels a map sees once `changes` are stored, to show them at once.
 export function applyPreferenceChanges(
   levels: PreferenceLevels,
-  projectId: string,
+  // Null where only the preferences for all maps are shown.
+  projectId: string | null,
   { set = [], clear = [] }: PreferenceChanges,
 ): PreferenceLevels {
   const next = { global: { ...levels.global }, map: { ...levels.map } };

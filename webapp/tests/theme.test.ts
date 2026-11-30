@@ -44,7 +44,8 @@ afterAll(() => {
 
 // The theme this browser wore last is remembered before the module loads.
 storage.set("mindgrab/theme", "dark");
-const { applyTheme, theme, THEME_KEY } = await import("../src/theme");
+const { applyTheme, seedTheme, theme, THEME_FROM_ACCOUNT_KEY, THEME_KEY } =
+  await import("../src/theme");
 
 beforeEach(() => {
   blocked = false;
@@ -74,4 +75,18 @@ test("a theme is still worn where storage is blocked", () => {
   expect(theme()).toBe("dark");
   expect(attributes.get("data-theme")).toBe("dark");
   expect(storage.has(THEME_KEY)).toBe(false);
+});
+
+test("only a theme chosen here while signed out is given to an account", () => {
+  applyTheme("dark");
+  expect(seedTheme()).toBe("dark");
+  // An account's theme, taken from it or chosen while signed in, stays its.
+  applyTheme("light", "account");
+  expect(theme()).toBe("light");
+  expect(seedTheme()).toBe("system");
+  expect(storage.get(THEME_FROM_ACCOUNT_KEY)).toBe("1");
+  // Chosen here again, signed out, it may go to the next account.
+  applyTheme("dark");
+  expect(seedTheme()).toBe("dark");
+  expect(storage.has(THEME_FROM_ACCOUNT_KEY)).toBe(false);
 });
