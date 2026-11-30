@@ -28,60 +28,152 @@
 }
 
 /* Palette. A neutral grey canvas, ink for text, and the violet of the app icon
-   for everything that answers "what is selected?". The stone scale is retuned
-   so existing utilities pick up the same neutrals. */
-@theme {
-  --font-sans:
-    "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-    Ubuntu, Cantarell, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
-  --color-stone-50: #f7f8fa;
-  --color-stone-100: #eff1f4;
-  --color-stone-200: #e2e5ea;
-  --color-stone-300: #cbd0d8;
-  --color-stone-400: #9aa2ae;
-  --color-stone-500: #6e7684;
-  --color-stone-600: #525a68;
-  --color-stone-700: #3e4552;
-  --color-stone-800: #2a303b;
-  --color-stone-900: #1b1f26;
-  --color-stone-950: #111419;
-  --color-accent: #6b3df5;
-  --color-accent-deep: #5b2fe0;
-  --color-accent-soft: #efeaff;
-}
+   for everything that answers "what is selected?".
 
+   Every color is a token with two values, light then dark, and
+   `color-scheme` picks between them: left alone it follows the device, and
+   `data-theme` on the root holds it to one (see theme.ts). The tokens are
+   declared again wherever `data-theme` is set, so part of a page can wear the
+   other theme, as the picture of a map and the previews in preferences do. */
 :root {
-  --paper: #efefed;
-  --surface: #ffffff;
-  --surface-glass: rgb(255 255 255 / 0.92);
-  --ink: #1b1f26;
-  --ink-2: #525a68;
-  --ink-3: #6e7684;
-  --ink-4: #9aa2ae;
-  --line: #e2e5ea;
-  --line-strong: #cbd0d8;
-  --hover: #f1f2f5;
-  --pressed: #e8eaef;
-  --accent: #6b3df5;
-  --accent-deep: #5b2fe0;
-  --accent-soft: #efeaff;
-  --accent-ring: rgb(107 61 245 / 0.22);
+  color-scheme: light dark;
+}
+[data-theme="light"] {
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+:root,
+[data-theme] {
+  /* Surfaces: the canvas, what floats on it, and the same seen through. */
+  --paper: light-dark(#efefed, #131519);
+  --surface: light-dark(#ffffff, #1e2127);
+  --surface-glass: light-dark(rgb(255 255 255 / 0.92), rgb(30 33 39 / 0.9));
+  /* Ink, from text down to what is switched off. */
+  --ink: light-dark(#1b1f26, #eceef2);
+  --ink-2: light-dark(#525a68, #b3b9c4);
+  --ink-3: light-dark(#6e7684, #8a92a0);
+  --ink-4: light-dark(#9aa2ae, #636b79);
+  /* Ink as a fill, on primary buttons, notices and tooltips: what is
+     written on it, and the fill under the pointer and pressed. */
+  --on-ink: light-dark(#ffffff, #16181d);
+  --ink-hover: light-dark(#2a303b, #ffffff);
+  --ink-pressed: light-dark(#3e4552, #d5d9e0);
+  --on-ink-hover: light-dark(rgb(255 255 255 / 0.1), rgb(0 0 0 / 0.08));
+  --on-ink-pressed: light-dark(rgb(255 255 255 / 0.18), rgb(0 0 0 / 0.14));
+  --on-ink-accent: light-dark(#c9b8ff, #5b2fe0);
+  /* Lines and quiet fills. */
+  --line: light-dark(#e2e5ea, #30353e);
+  --line-strong: light-dark(#cbd0d8, #474d59);
+  --soft: light-dark(#eff1f4, #2a2e36);
+  --subtle: light-dark(#f7f8fa, #23262d);
+  --hover: light-dark(#f1f2f5, #2b2f38);
+  --pressed: light-dark(#e8eaef, #343944);
+  /* A track that holds a raised choice, and the choice. */
+  --well: light-dark(#eff1f4, #15171b);
+  --raised: light-dark(#ffffff, #353a45);
+  --accent: light-dark(#6b3df5, #8a68ff);
+  --accent-deep: light-dark(#5b2fe0, #b9a6ff);
+  --accent-soft: light-dark(#efeaff, #2d2752);
+  --accent-soft-hover: light-dark(#e4dcff, #383166);
+  --accent-ring: color-mix(in srgb, var(--accent) 22%, transparent);
+  --on-accent: light-dark(#ffffff, #16122b);
+  --selection: light-dark(#ddd3ff, #4a3d91);
+  /* The red dot of a save that failed. */
+  --alert: light-dark(#d92d20, #f97066);
+  --mark: light-dark(#ffe58a, rgb(250 204 21 / 0.34));
+  /* What went wrong, what needs care and what went well: as text, and as a
+     panel's fill, edge and text. */
+  --bad: light-dark(#c10007, #ff8f8f);
+  --bad-soft: light-dark(#fff1f2, #2e1519);
+  --bad-line: light-dark(#ffccd3, #5c2530);
+  --bad-ink: light-dark(#4d0218, #ffd5da);
+  --warn: light-dark(#973c00, #f5c451);
+  --warn-soft: light-dark(#fffbeb, #2b2110);
+  --warn-line: light-dark(#fee685, #5c4413);
+  --warn-ink: light-dark(#461901, #fde9b0);
+  --good: light-dark(#007a55, #4fd6a2);
+  --good-soft: light-dark(#ecfdf5, #10281f);
+  --good-line: light-dark(#a4f4cf, #1f5140);
+  --good-ink: light-dark(#002c22, #c5f7df);
+  /* Ideas. A color someone picked stays as picked in both themes; the card
+     ideas start with, the central idea and their links follow the theme. */
+  --card: light-dark(#ffffff, #2a2e37);
+  --card-ink: light-dark(#0f172b, #eceef2);
+  --card-edge: light-dark(#e2e8f0, #474d59);
+  --root: light-dark(#1d293d, #e6e9ef);
+  --root-ink: light-dark(#ffffff, #16181d);
+  --root-edge: light-dark(#0f172b, #ffffff);
+  --link: light-dark(#cad5e2, #4d5464);
+  /* Shadows. On a dark canvas a shadow hardly shows, so an island also
+     wears a hairline of light around its edge. */
   --shadow-island:
-    0 0 0 1px rgb(27 31 38 / 0.06), 0 1px 2px rgb(27 31 38 / 0.06),
-    0 8px 24px -8px rgb(27 31 38 / 0.18);
+    0 0 0 1px light-dark(rgb(27 31 38 / 0.06), rgb(255 255 255 / 0.075)),
+    0 1px 2px light-dark(rgb(27 31 38 / 0.06), rgb(0 0 0 / 0.4)),
+    0 8px 24px -8px light-dark(rgb(27 31 38 / 0.18), rgb(0 0 0 / 0.7));
   --shadow-dialog:
-    0 0 0 1px rgb(27 31 38 / 0.06), 0 24px 64px -16px rgb(27 31 38 / 0.35);
+    0 0 0 1px light-dark(rgb(27 31 38 / 0.06), rgb(255 255 255 / 0.09)),
+    0 24px 64px -16px light-dark(rgb(27 31 38 / 0.35), rgb(0 0 0 / 0.85));
+  /* A small thing lifted off its surface: a handle, a chosen segment. */
+  --shadow-raised:
+    0 0 0 1px light-dark(rgb(27 31 38 / 0.06), rgb(255 255 255 / 0.06)),
+    0 1px 2px light-dark(rgb(27 31 38 / 0.1), rgb(0 0 0 / 0.4));
+  --scrim: light-dark(rgb(27 31 38 / 0.32), rgb(0 0 0 / 0.58));
+  color: var(--ink);
+}
+:root {
   --radius-island: 0.875rem;
   --radius-control: 0.5rem;
+  background-color: var(--paper);
   font-family: var(--font-sans);
-  color: var(--ink);
   -webkit-font-smoothing: antialiased;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
   accent-color: var(--accent);
 }
+/* Tailwind's names for the tokens. The stone scale is the app's neutrals in
+   both themes, so `stone-900` is always the ink and `stone-100` always a
+   quiet fill. Inline, so each utility reads its token where it is used. */
+@theme {
+  --font-sans:
+    "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    Ubuntu, Cantarell, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+}
+@theme inline {
+  --color-stone-50: var(--subtle);
+  --color-stone-100: var(--soft);
+  --color-stone-200: var(--line);
+  --color-stone-300: var(--line-strong);
+  --color-stone-400: var(--ink-4);
+  --color-stone-500: var(--ink-3);
+  --color-stone-600: var(--ink-2);
+  --color-stone-700: light-dark(#3e4552, #cdd2da);
+  --color-stone-800: light-dark(#2a303b, #dfe3e9);
+  --color-stone-900: var(--ink);
+  --color-stone-950: light-dark(#111419, #f7f8fa);
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-on-ink: var(--on-ink);
+  --color-accent: var(--accent);
+  --color-accent-deep: var(--accent-deep);
+  --color-accent-soft: var(--accent-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-bad-line: var(--bad-line);
+  --color-bad-ink: var(--bad-ink);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+  --color-warn-ink: var(--warn-ink);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-good-line: var(--good-line);
+  --color-good-ink: var(--good-ink);
+}
 ::selection {
-  background: #ddd3ff;
+  background: var(--selection);
   color: var(--ink);
 }
 .font-display {
@@ -89,15 +181,46 @@
 }
 
 /* Floating islands over the canvas: every toolbar, menu and panel shares one
-   surface so the chrome reads as a single set of tools laid on the paper. */
-.map-toolbar {
-  padding: 0.25rem;
+   surface, a glass the map shows through blurred, so the chrome reads as a
+   single set of tools laid on the paper. */
+.map-toolbar,
+.color-picker {
   background: var(--surface-glass);
   backdrop-filter: blur(10px) saturate(1.3);
   -webkit-backdrop-filter: blur(10px) saturate(1.3);
+}
+.map-toolbar {
+  padding: 0.25rem;
   border: 0;
   border-radius: var(--radius-island);
   box-shadow: var(--shadow-island);
+}
+@layer components {
+  /* Below the utilities, which place most islands themselves. */
+  .glass-host {
+    position: relative;
+  }
+}
+/* An island that opens a panel of its own, such as the account's menu, wears
+   its glass on a layer behind what it holds. A backdrop blur ends at the
+   element that has one, so a panel inside a blurred island would blur nothing
+   of the map. */
+.map-toolbar.glass-host {
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  isolation: isolate;
+}
+.map-toolbar.glass-host::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
+  pointer-events: none;
 }
 .map-canvas,
 .color-map {
@@ -198,13 +321,13 @@
   border-radius: 0.625rem;
   padding: 0.55rem 1rem;
   background: var(--ink);
-  color: white;
+  color: var(--on-ink);
   font-size: 0.875rem;
   font-weight: 600;
   cursor: pointer;
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.12),
-    0 1px 2px rgb(27 31 38 / 0.3);
+    0 1px 2px light-dark(rgb(27 31 38 / 0.3), rgb(0 0 0 / 0.5));
   transition: background-color 80ms ease;
 }
 .primary-button.compact {
@@ -213,11 +336,11 @@
   line-height: 1rem;
 }
 .primary-button:hover:not(:disabled) {
-  background: var(--color-stone-800);
+  background: var(--ink-hover);
 }
-/* Dark buttons lighten when pressed; --pressed is for light surfaces. */
+/* An ink fill has its own pressed shade; --pressed is for surfaces. */
 .primary-button:active:not(:disabled) {
-  background: var(--color-stone-700);
+  background: var(--ink-pressed);
 }
 .primary-button:disabled {
   opacity: 0.6;
@@ -230,12 +353,12 @@
   padding: 0 1.1rem;
   border-radius: var(--radius-island);
   background: var(--surface-glass);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
   color: var(--ink);
   font-size: 0.8125rem;
   font-weight: 500;
   box-shadow: var(--shadow-island);
-  backdrop-filter: blur(10px) saturate(1.3);
-  -webkit-backdrop-filter: blur(10px) saturate(1.3);
 }
 .account-signin:hover:not(:disabled) {
   background: var(--surface);
@@ -293,7 +416,7 @@
   width: 0.6rem;
   height: 0.6rem;
   border-radius: 999px;
-  background: #d92d20;
+  background: var(--alert);
   box-shadow: 0 0 0 2px var(--surface);
 }
 
@@ -337,7 +460,7 @@
   padding: 0.5rem;
 }
 .save-state[data-tone="error"] {
-  --save-tone: #d92d20;
+  --save-tone: var(--alert);
   border-radius: 999px;
   cursor: pointer;
 }
@@ -345,13 +468,13 @@
   background: var(--hover);
 }
 .save-state[data-tone="saving"] {
-  --save-tone: #e3a008;
+  --save-tone: light-dark(#e3a008, #f2b824);
 }
 .save-state[data-tone="local"] {
-  --save-tone: #2563eb;
+  --save-tone: light-dark(#2563eb, #6ea0ff);
 }
 .save-state[data-tone="cloud"] {
-  --save-tone: #22a06b;
+  --save-tone: light-dark(#22a06b, #3ecf8e);
 }
 .save-state::before {
   content: "";
@@ -375,7 +498,7 @@
   border-radius: var(--radius-control);
   padding: 0.25rem 0.5rem;
   background: var(--ink);
-  color: white;
+  color: var(--on-ink);
   font-size: 0.75rem;
   font-weight: 500;
   pointer-events: none;
@@ -387,16 +510,12 @@
   }
 }
 
-/* Menus. Opaque, unlike the glass toolbars: a menu opens over the style panel
-   and the ideas, and its items must not share the space with what is behind. */
+/* Menus: the same glass as the toolbars they open from. */
 .menu-panel {
   display: flex;
   flex-direction: column;
   gap: 1px;
   padding: 0.3rem;
-  background: var(--surface);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
   animation: pop-in 70ms ease-out;
 }
 .menu-item {
@@ -488,25 +607,25 @@ kbd {
   border-radius: 0.75rem;
   padding: 0.5rem 0.5rem 0.5rem 0.9rem;
   background: var(--ink);
-  color: #f3f4f7;
+  color: var(--on-ink);
   font-size: 0.8125rem;
-  box-shadow: 0 12px 32px -8px rgb(27 31 38 / 0.5);
+  box-shadow: 0 12px 32px -8px light-dark(rgb(27 31 38 / 0.5), rgb(0 0 0 / 0.7));
   animation: notice-enter 110ms ease-out;
 }
 .notice-action {
   flex-shrink: 0;
   border-radius: 0.4rem;
   padding: 0.25rem 0.6rem;
-  color: #c9b8ff;
+  color: var(--on-ink-accent);
   font-weight: 600;
   cursor: pointer;
   transition: background-color 80ms ease;
 }
 .notice-action:hover {
-  background: rgb(255 255 255 / 0.1);
+  background: var(--on-ink-hover);
 }
 .notice-action:active {
-  background: rgb(255 255 255 / 0.18);
+  background: var(--on-ink-pressed);
 }
 @keyframes notice-enter {
   from {
@@ -536,7 +655,7 @@ kbd {
 }
 .search-result mark {
   border-radius: 0.15rem;
-  background: #ffe58a;
+  background: var(--mark);
   color: inherit;
 }
 
@@ -547,8 +666,6 @@ kbd {
   flex-direction: column;
   gap: 0.875rem;
   padding: 0.75rem;
-  /* Opaque: it opens over the notice on phones, and over ideas elsewhere. */
-  background: var(--surface);
   animation: style-panel-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 /* `transform`, not `translate`: on phones the panel is centred with
@@ -584,7 +701,7 @@ kbd {
   gap: 0.125rem;
   padding: 0.1875rem;
   border-radius: 0.6rem;
-  background: var(--color-stone-100);
+  background: var(--well);
 }
 .style-segment {
   height: 1.875rem;
@@ -604,11 +721,9 @@ kbd {
   background: var(--pressed);
 }
 .style-segment[aria-pressed="true"] {
-  background: var(--surface);
+  background: var(--raised);
   color: var(--ink);
-  box-shadow:
-    0 0 0 1px rgb(27 31 38 / 0.06),
-    0 1px 2px rgb(27 31 38 / 0.1);
+  box-shadow: var(--shadow-raised);
 }
 .style-segment:disabled {
   color: var(--ink-4);
@@ -705,7 +820,9 @@ kbd {
   overflow-y: auto;
   padding: 0.625rem 0.75rem 0.75rem;
   border-radius: var(--radius-island);
-  background: var(--surface);
+  background: var(--surface-glass);
+  backdrop-filter: blur(10px) saturate(1.3);
+  -webkit-backdrop-filter: blur(10px) saturate(1.3);
   box-shadow: var(--shadow-island);
 }
 .style-palette-head {
@@ -718,7 +835,7 @@ kbd {
   font-weight: 500;
   line-height: 1rem;
 }
-/* Every color: white on its own row, then a row per hue. */
+/* Every color: the default card on its own row, then a row per hue. */
 .color-grid {
   display: grid;
   grid-template-columns: repeat(11, 1fr);
@@ -739,15 +856,16 @@ kbd {
 .color-cell {
   aspect-ratio: 1;
   border-radius: 0.25rem;
-  box-shadow: inset 0 0 0 1px rgb(27 31 38 / 0.08);
+  box-shadow: inset 0 0 0 1px
+    light-dark(rgb(27 31 38 / 0.08), rgb(255 255 255 / 0.1));
   cursor: pointer;
 }
-.color-cell-white {
+.color-cell-default {
   grid-column: 1 / -1;
   aspect-ratio: auto;
   height: 1.5rem;
   margin-bottom: 0.25rem;
-  background: white;
+  background: var(--card);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   color: var(--ink-2);
   font-size: 0.6875rem;
@@ -787,7 +905,7 @@ kbd {
   cursor: pointer;
 }
 .style-add-quick:hover {
-  background: #e4dcff;
+  background: var(--accent-soft-hover);
 }
 
 /* The Colors tab in preferences: the whole tab is the map, with the
@@ -934,7 +1052,7 @@ kbd {
   box-shadow:
     0 0 0 2px var(--surface),
     0 0 0 3.5px var(--accent),
-    0 8px 16px -6px rgb(27 31 38 / 0.35);
+    0 8px 16px -6px light-dark(rgb(27 31 38 / 0.35), rgb(0 0 0 / 0.7));
 }
 /* Pointing at a quick color among every color marks what pressing it takes
    out. */
@@ -964,6 +1082,7 @@ kbd {
 /* The small round handles that say "this can be changed": remove on a
    color, choose on the new idea. */
 .color-badge {
+  --badge-shade: light-dark(rgb(27 31 38 / 0.14), rgb(0 0 0 / 0.5));
   position: absolute;
   display: grid;
   place-items: center;
@@ -974,7 +1093,7 @@ kbd {
   color: var(--ink-2);
   box-shadow:
     0 0 0 1px var(--line-strong),
-    0 1px 2px rgb(27 31 38 / 0.14);
+    0 1px 2px var(--badge-shade);
 }
 .color-badge svg {
   stroke-width: 2.2;
@@ -998,7 +1117,7 @@ kbd {
   color: var(--ink);
   box-shadow:
     0 0 0 1px var(--ink-3),
-    0 1px 2px rgb(27 31 38 / 0.14);
+    0 1px 2px var(--badge-shade);
 }
 .quick-remove:active {
   background: var(--pressed);
@@ -1092,7 +1211,7 @@ kbd {
   color: var(--accent-deep);
   box-shadow:
     0 0 0 1px var(--accent),
-    0 1px 2px rgb(27 31 38 / 0.14);
+    0 1px 2px var(--badge-shade);
 }
 .color-new-idea .color-note {
   white-space: nowrap;
@@ -1106,7 +1225,6 @@ kbd {
   margin-top: 1.5rem;
   padding: 0.5rem 0.75rem 0.75rem;
   border-radius: var(--radius-island);
-  background: var(--surface);
   box-shadow: var(--shadow-island);
   outline: none;
   animation: pop-in 70ms ease-out;
@@ -1161,7 +1279,7 @@ kbd {
   aspect-ratio: auto;
   height: 1rem;
 }
-.color-grid-labeled .color-cell-white {
+.color-grid-labeled .color-cell-default {
   grid-column: span 11;
   height: 1.5rem;
   margin-bottom: 0.25rem;
@@ -1194,12 +1312,12 @@ kbd {
   height: 0.375rem;
   border-radius: 999px;
 }
-.color-cell-white .color-cell-dot {
+.color-cell-default .color-cell-dot {
   display: inline-block;
   margin-left: 0.375rem;
   vertical-align: 0.05em;
 }
-.color-cell-white {
+.color-cell-default {
   display: block;
 }
 @media (max-width: 639px) {
@@ -1231,6 +1349,21 @@ kbd {
   box-shadow: 0 0 0 1px var(--ink-4);
 }
 
+/* The card ideas start with, the central idea in it, and their links: the
+   one color that follows the theme (see node-colors.ts). */
+.idea-default {
+  border-color: var(--card-edge);
+  background-color: var(--card);
+  color: var(--card-ink);
+}
+.idea-default-root {
+  border-color: var(--root-edge);
+  background-color: var(--root);
+  color: var(--root-ink);
+}
+.link-default {
+  stroke: var(--link);
+}
 /* Ideas and their links ease into a previewed or picked color. */
 .map-node-card {
   transition:
@@ -1260,7 +1393,7 @@ kbd {
 .drop-indicator[data-kind="inside"] {
   border: 2px dashed var(--accent);
   border-radius: 0.75rem;
-  background: rgb(107 61 245 / 0.08);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
   outline: 4px solid var(--accent-ring);
 }
 .drag-label {
@@ -1270,14 +1403,14 @@ kbd {
   border-radius: 0.5rem;
   padding: 0.3rem 0.6rem;
   background: var(--ink);
-  color: white;
+  color: var(--on-ink);
   font-size: 0.75rem;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-  box-shadow: 0 6px 16px rgb(27 31 38 / 0.25);
+  box-shadow: 0 6px 16px light-dark(rgb(27 31 38 / 0.25), rgb(0 0 0 / 0.6));
 }
 
 /* Dialogs. */
@@ -1312,12 +1445,12 @@ kbd {
 .preferences-scope {
   margin-bottom: 1.5rem;
   padding-bottom: 1rem;
-  border-bottom: 1px solid var(--color-stone-100);
+  border-bottom: 1px solid var(--soft);
 }
 .scope-select {
   height: 2rem;
   padding: 0 0.5rem;
-  border: 1px solid var(--color-stone-200);
+  border: 1px solid var(--line);
   border-radius: 0.5rem;
   background: var(--surface);
   color: var(--ink);
@@ -1325,13 +1458,8 @@ kbd {
   font-weight: 500;
   cursor: pointer;
 }
-.scope-select:hover:not(:disabled) {
-  border-color: var(--color-stone-300);
-}
-/* Held at all maps where a section has no settings for one map. */
-.scope-select:disabled {
-  color: var(--color-stone-500);
-  cursor: default;
+.scope-select:hover {
+  border-color: var(--line-strong);
 }
 .scope-reset {
   display: inline-flex;
@@ -1363,7 +1491,7 @@ kbd {
 .dialog-center::backdrop,
 .dialog-side::backdrop,
 .dialog-panel::backdrop {
-  background: rgb(27 31 38 / 0.32);
+  background: var(--scrim);
   backdrop-filter: blur(2px);
 }
 @keyframes dialog-enter {
@@ -1403,7 +1531,7 @@ kbd {
   transition: background-color 80ms ease;
 }
 .choice-card:hover {
-  background: var(--color-stone-50);
+  background: var(--subtle);
 }
 .choice-card:active {
   background: var(--pressed);
@@ -1418,6 +1546,43 @@ kbd {
 /* The card carries the ring. */
 .choice-card input:focus-visible {
   outline: none;
+}
+/* The app in miniature, for choosing a theme. Each half wears the theme it
+   shows, so these are that theme's own tokens. */
+.theme-preview {
+  display: block;
+  width: 100%;
+  aspect-ratio: 136 / 80;
+  margin-bottom: 0.25rem;
+  border-radius: 0.375rem;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.theme-preview-paper {
+  fill: var(--paper);
+}
+.theme-preview-island {
+  fill: var(--surface);
+  stroke: var(--line);
+  stroke-width: 0.5;
+}
+.theme-preview-ink {
+  fill: var(--ink-4);
+}
+.theme-preview-accent {
+  fill: var(--accent);
+}
+.theme-preview-root {
+  fill: var(--root);
+}
+.theme-preview-card {
+  fill: var(--card);
+  stroke: var(--card-edge);
+  stroke-width: 0.5;
+}
+.theme-preview-link {
+  fill: none;
+  stroke: var(--link);
+  stroke-width: 1.25;
 }
 .dialog-side,
 .dialog-panel {
@@ -1488,7 +1653,7 @@ kbd {
   justify-content: center;
   gap: 0.5rem;
   border-radius: 0.625rem;
-  background: var(--color-stone-50);
+  background: var(--subtle);
   color: var(--ink-2);
   font-size: 0.875rem;
   cursor: pointer;
@@ -1541,8 +1706,8 @@ kbd {
   width: 1.5rem;
   height: 1.5rem;
   border-radius: 999px;
-  background: white;
-  box-shadow: 0 1px 3px rgb(27 31 38 / 0.3);
+  background: light-dark(#ffffff, #f4f5f7);
+  box-shadow: 0 1px 3px light-dark(rgb(27 31 38 / 0.3), rgb(0 0 0 / 0.5));
   transition: transform 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .saving-switch span {
@@ -1552,7 +1717,7 @@ kbd {
 }
 .saving-switch[aria-checked="true"] {
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 .saving-switch[aria-checked="true"]::before {
   transform: translateX(1.75rem);
@@ -1579,13 +1744,13 @@ kbd {
   border-color: transparent !important;
   background-image: linear-gradient(
     172deg,
-    rgb(255 255 255 / 0.22),
+    light-dark(rgb(255 255 255 / 0.22), rgb(255 255 255 / 0.06)),
     transparent 45%,
     rgb(0 0 0 / 0.035)
   );
   box-shadow:
-    0 0 0 1px rgb(27 31 38 / 0.05),
-    0 1px 2px rgb(27 31 38 / 0.1);
+    0 0 0 1px light-dark(rgb(27 31 38 / 0.05), rgb(0 0 0 / 0.35)),
+    0 1px 2px light-dark(rgb(27 31 38 / 0.1), rgb(0 0 0 / 0.5));
 }
 .map-node-card {
   min-height: 40px;
@@ -1602,7 +1767,7 @@ kbd {
   width: 48%;
   height: 50%;
   max-height: 1.25rem;
-  box-shadow: 0 0.3rem 0.4rem rgb(27 31 38 / 0.2);
+  box-shadow: 0 0.3rem 0.4rem light-dark(rgb(27 31 38 / 0.2), rgb(0 0 0 / 0.6));
   pointer-events: none;
 }
 .map-node-card::before {
@@ -1624,8 +1789,8 @@ kbd {
 }
 /* Selected: a thin ink frame hugging the sticker's edge, square-cornered
    like the sticker (a box-shadow ring would round its corners by its
-   spread). A light line just inside it keeps the frame visible on dark
-   stickers; on light ones it disappears into the paper. */
+   spread). A line of the opposite tone just inside it keeps the frame
+   visible on stickers as dark, or as light, as the ink. */
 .map-node[data-selected="true"]::after,
 .map-node:has(> .map-node-hinted)::after {
   content: "";
@@ -1633,7 +1798,8 @@ kbd {
   inset: -1.5px;
   border: 1.5px solid var(--ink);
   border-radius: 2px;
-  box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / 0.85);
+  box-shadow: inset 0 0 0 1.5px
+    light-dark(rgb(255 255 255 / 0.85), rgb(0 0 0 / 0.55));
   pointer-events: none;
 }
 /* A framed sticker lies flat: no shadow beside the frame. */
@@ -1658,7 +1824,7 @@ kbd {
   opacity: 0.35;
 }
 .map-links {
-  stroke: var(--line-strong);
+  stroke: var(--link);
   stroke-width: 1.75;
 }
 .note-badge {
@@ -1715,7 +1881,7 @@ kbd {
   color: var(--ink);
 }
 .panel-tab[aria-selected="true"] {
-  background: var(--color-stone-100);
+  background: var(--soft);
   color: var(--ink);
   font-weight: 600;
 }
@@ -1757,7 +1923,7 @@ kbd {
   background: var(--hover);
 }
 .note-title-field:focus-within {
-  background: var(--color-stone-100);
+  background: var(--soft);
 }
 .note-title-field:has(:focus-visible) {
   outline: 2px solid var(--accent);
@@ -1853,7 +2019,7 @@ kbd {
 }
 .note-content code {
   border-radius: 0.25rem;
-  background: var(--color-stone-100);
+  background: var(--soft);
   padding: 0.0625rem 0.25rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.8125rem;
@@ -1861,7 +2027,7 @@ kbd {
 .note-content pre {
   overflow-x: auto;
   border-radius: var(--radius-control);
-  background: var(--color-stone-100);
+  background: var(--soft);
   padding: 0.5rem 0.75rem;
   white-space: pre;
 }
@@ -1880,7 +2046,7 @@ kbd {
 .note-content p.is-editor-empty:first-child::before {
   float: left;
   height: 0;
-  color: var(--color-stone-400);
+  color: var(--ink-4);
   content: attr(data-placeholder);
   pointer-events: none;
 }
@@ -2144,8 +2310,12 @@ kbd {
 }
 
 /* Image export: the copy of the map a picture is drawn from sits off screen,
-   and the preview shows the picture on a checkerboard where it is clear. */
+   and the preview shows the picture on a checkerboard where it is clear. The
+   copy wears the light theme whatever the app wears (`data-theme` in
+   App.tsx), so a map's picture is the same from everyone. */
 .map-image-stage {
+  /* The paper a picture is given; map-image.ts reads it from here. */
+  background-color: var(--paper);
   position: fixed;
   top: 0;
   left: -200000px;
@@ -2168,12 +2338,16 @@ kbd {
   overflow: hidden;
   border-radius: 0.75rem;
   padding: 1rem;
-  background: var(--color-stone-100);
+  background: var(--soft);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .image-preview[data-transparent] {
   background:
-    repeating-conic-gradient(#e6e7ea 0 25%, #fff 0 50%) 0 0 / 16px 16px;
+    repeating-conic-gradient(
+      light-dark(#e6e7ea, #2a2e36) 0 25%,
+      light-dark(#ffffff, #1e2127) 0 50%
+    )
+    0 0 / 16px 16px;
 }
 /* Working on the last press: still focusable, not pressable again. */
 .dialog-center :is(.map-control, .primary-button)[aria-disabled="true"] {
@@ -2181,7 +2355,7 @@ kbd {
   cursor: progress;
 }
 .image-preview img {
-  box-shadow: 0 1px 3px rgb(27 31 38 / 0.18);
+  box-shadow: 0 1px 3px light-dark(rgb(27 31 38 / 0.18), rgb(0 0 0 / 0.5));
 }
 .image-preview[data-transparent] img {
   box-shadow: none;

@@ -4,6 +4,7 @@ import { z } from "zod";
 // shared link opens it again: `/?preferences=true&tab=colors`.
 export const PREFERENCE_TABS = [
   "saving",
+  "appearance",
   "colors",
   "connections",
   "backup",

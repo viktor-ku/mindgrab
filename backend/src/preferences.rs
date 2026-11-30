@@ -1,5 +1,5 @@
 //! An account's preferences: how its maps look and where they are saved, for
-//! all of them or for one, and its answer about analytics.
+//! all of them or for one, the app's theme, and its answer about analytics.
 //! Values are typed by `mindgrab_state::Preference`; Postgres keeps them as
 //! JSON beside their scope, map and name.
 
@@ -43,6 +43,7 @@ fn name_text(name: PreferenceName) -> &'static str {
         PreferenceName::SaveLocally => "save_locally",
         PreferenceName::SaveInCloud => "save_in_cloud",
         PreferenceName::AnalyticsConsent => "analytics_consent",
+        PreferenceName::Theme => "theme",
     }
 }
 fn scope_from(text: &str) -> Option<PreferenceScope> {

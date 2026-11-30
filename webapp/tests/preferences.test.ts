@@ -290,6 +290,70 @@ test("where each map is kept resolves from one read, and consent is never a map'
   ).toBeUndefined();
 });
 
+test("the theme is the person's: set for all maps, never one, and no part of what a map uses", async () => {
+  const store = local();
+  await store.change({ set: [preferenceRow("global", null, "theme", "dark")] });
+  expect((await store.levels(MAP)).global.theme).toBe("dark");
+  expect(resolvePreferences(await store.levels(MAP))).toEqual(
+    DEFAULT_PREFERENCES,
+  );
+  expect((await store.resolver())(MAP)).not.toHaveProperty("theme");
+  const row = { scope: "global", projectId: null, name: "theme" };
+  for (const value of ["light", "dark", "system"])
+    expect(parsePreferenceRow({ ...row, value })?.value).toBe(value);
+  expect(parsePreferenceRow({ ...row, value: "sepia" })).toBeUndefined();
+  expect(
+    parsePreferenceRow({
+      scope: "map",
+      projectId: MAP,
+      name: "theme",
+      value: "dark",
+    }),
+  ).toBeUndefined();
+  // A copied map takes its look with it, but never the person's theme.
+  const to = local();
+  await copyMapPreferences(store, MAP, to, "copy");
+  expect((await to.levels("copy")).map).toEqual({});
+});
+
+test("the theme chosen in this browser goes to an account that has none", async () => {
+  const cloud = new Cloud();
+  const theme = target("global", "theme");
+  // An account without a theme takes the one this browser wears.
+  const fresh = synced();
+  await syncAccountPreferences(fresh, api(cloud), signal(), "pending", "dark");
+  expect(cloud.rows.get(preferenceKey(theme))?.value).toBe("dark");
+  expect((await fresh.levels()).global.theme).toBe("dark");
+  // An account with one keeps it, and gives it to this browser.
+  const other = synced();
+  await syncAccountPreferences(other, api(cloud), signal(), "pending", "light");
+  expect(cloud.rows.get(preferenceKey(theme))?.value).toBe("dark");
+  expect((await other.levels()).global.theme).toBe("dark");
+  // A browser that follows its device has none to give.
+  cloud.rows.clear();
+  await syncAccountPreferences(synced(), api(cloud), signal(), "pending");
+  await syncAccountPreferences(
+    synced(),
+    api(cloud),
+    signal(),
+    "pending",
+    "system",
+  );
+  expect(cloud.rows.size).toBe(0);
+  // Given together with the answer about analytics, in one more sync.
+  await syncAccountPreferences(
+    synced(),
+    api(cloud),
+    signal(),
+    "denied",
+    "light",
+  );
+  expect(cloud.rows.get(preferenceKey(theme))?.value).toBe("light");
+  expect(
+    cloud.rows.get(preferenceKey(target("global", "analyticsConsent")))?.value,
+  ).toBe("denied");
+});
+
 test("changes and what a sync brings in are announced", async () => {
   let announced = 0;
   const cloud = new Cloud();

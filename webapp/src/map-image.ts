@@ -52,10 +52,11 @@ export function pngScale(
   );
 }
 
-const paper = () =>
-  getComputedStyle(document.documentElement)
-    .getPropertyValue("--paper")
-    .trim() || "#efefed";
+// The canvas paper, in the theme the copy of the map wears. A token holds
+// both themes' colors until something is painted with it, so this reads the
+// stage, which is.
+const paper = (scene: HTMLElement) =>
+  getComputedStyle(scene.closest(".map-image-stage") ?? scene).backgroundColor;
 
 // Text measures a little differently in a picture than on the page, so an
 // idea sized to fit its text exactly could wrap its last word, and a long one
@@ -147,7 +148,7 @@ async function drawPng(
   scale: number,
 ): Promise<MapPng> {
   const blob = await domToBlob(scene, {
-    backgroundColor: background ? paper() : null,
+    backgroundColor: background ? paper(scene) : null,
     width: Math.floor(scene.offsetWidth * scale),
     height: Math.floor(scene.offsetHeight * scale),
     onCloneEachNode: adjustCopy,
@@ -195,7 +196,7 @@ const XML_ILLEGAL =
 // draw it as is; some design tools don't read the HTML inside it.
 export async function mapSvg(scene: HTMLElement, options: MapImageOptions) {
   const captureOptions: Options = {
-    backgroundColor: options.background ? paper() : null,
+    backgroundColor: options.background ? paper(scene) : null,
     onCloneEachNode: adjustCopy,
     onCloneNode: finishCopy(scene),
     onCreateForeignObjectSvg: trimStyleSheet,

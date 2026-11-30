@@ -668,6 +668,35 @@ fn consent_is_set_for_all_maps_only() {
     }
 }
 
+#[test]
+fn the_theme_is_set_for_all_maps_only() {
+    for value in ["light", "dark", "system"] {
+        let row: PreferenceRow = serde_json::from_value(serde_json::json!({
+            "scope": "global",
+            "projectId": null,
+            "name": "theme",
+            "value": value,
+        }))
+        .unwrap();
+        assert!(row.validate().is_ok());
+        let own = PreferenceRow {
+            scope: PreferenceScope::Map,
+            project_id: Some("6f1c2a1e-3b0a-4c55-9a6e-2f2c3c0f9b11".into()),
+            ..row
+        };
+        assert!(own.validate().is_err());
+    }
+    assert!(
+        serde_json::from_value::<PreferenceRow>(serde_json::json!({
+            "scope": "global",
+            "projectId": null,
+            "name": "theme",
+            "value": "sepia",
+        }))
+        .is_err()
+    );
+}
+
 fn type_at_start(project: &mut Project, id: &str, insert: &str) {
     project
         .apply(Command::EditText {

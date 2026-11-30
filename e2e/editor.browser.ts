@@ -437,9 +437,9 @@ test("? opens the shortcuts in the preferences, held at all maps", async () => {
       .getAttribute("aria-current"),
   ).toBe("true");
   expect(await dialog.getByText("Select all ideas to color").count()).toBe(1);
+  // Shortcuts are for all maps only, so there is no scope to choose.
   const scope = dialog.getByLabel("Applying settings for");
-  expect(await scope.isDisabled()).toBe(true);
-  expect(await scope.inputValue()).toBe("global");
+  expect(await scope.count()).toBe(0);
   // The long list scrolls inside the section, not the dialog's frame.
   expect(
     await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight),
@@ -453,6 +453,65 @@ test("? opens the shortcuts in the preferences, held at all maps", async () => {
   await dialog.getByRole("button", { name: "Colors", exact: true }).click();
   expect(await scope.isDisabled()).toBe(false);
   expect(await scope.inputValue()).toBe("map");
+});
+
+test("the theme follows the device until one is chosen, and is kept", async () => {
+  const theme = () =>
+    page.evaluate(() => document.documentElement.getAttribute("data-theme"));
+  // The canvas, and the card ideas start with, as they are painted.
+  const painted = () =>
+    page.evaluate(() => ({
+      paper: getComputedStyle(document.querySelector(".map-canvas") as Element)
+        .backgroundColor,
+      card: getComputedStyle(document.querySelector(".idea-default") as Element)
+        .backgroundColor,
+    }));
+  const LIGHT = { paper: "rgb(239, 239, 237)", card: "rgb(255, 255, 255)" };
+  const DARK = { paper: "rgb(19, 21, 25)", card: "rgb(42, 46, 55)" };
+  await addChild(await rootId(), "Child");
+  // Nothing chosen: the stylesheet follows the device by itself.
+  expect(await theme()).toBe(null);
+  expect(await painted()).toEqual(LIGHT);
+  await page.emulateMedia({ colorScheme: "dark" });
+  expect(await painted()).toEqual(DARK);
+  // Light is chosen in the preferences, for every map, and holds on a dark
+  // device.
+  const openPreferences = async () => {
+    await node(await rootId()).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("?");
+  };
+  await openPreferences();
+  const dialog = page.getByRole("dialog", { name: "Preferences" });
+  await dialog.getByRole("button", { name: "Appearance", exact: true }).click();
+  await dialog.getByRole("radio", { name: /^System/ }).waitFor();
+  expect(await dialog.getByLabel("Applying settings for").count()).toBe(0);
+  expect(await dialog.getByRole("radio", { name: /^System/ }).isChecked()).toBe(
+    true,
+  );
+  await dialog.getByRole("radio", { name: /^Light/ }).check();
+  expect(await theme()).toBe("light");
+  expect(await painted()).toEqual(LIGHT);
+  // Dark holds on a light one, and through a reload.
+  await page.emulateMedia({ colorScheme: "light" });
+  await dialog.getByRole("radio", { name: /^Dark/ }).check();
+  expect(await theme()).toBe("dark");
+  expect(await painted()).toEqual(DARK);
+  // The preference is written shortly after the choice.
+  await page.waitForTimeout(600);
+  await page.reload();
+  await ready();
+  expect(await theme()).toBe("dark");
+  expect(await painted()).toEqual(DARK);
+  await openPreferences();
+  await dialog.getByRole("button", { name: "Appearance", exact: true }).click();
+  expect(await dialog.getByRole("radio", { name: /^Dark/ }).isChecked()).toBe(
+    true,
+  );
+  // Back to the device's.
+  await dialog.getByRole("radio", { name: /^System/ }).check();
+  expect(await theme()).toBe(null);
+  expect(await painted()).toEqual(LIGHT);
 });
 
 test("folded branches survive reopening the project", async () => {

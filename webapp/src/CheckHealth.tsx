@@ -24,8 +24,8 @@ const dotTone: Record<DotTone, { dot: string; ping?: string }> = {
 };
 
 const componentTone: Record<ComponentState, { text: string; label: string }> = {
-  up: { text: "text-emerald-700", label: "Operational" },
-  down: { text: "text-rose-700", label: "Unreachable" },
+  up: { text: "text-good", label: "Operational" },
+  down: { text: "text-bad", label: "Unreachable" },
   unknown: { text: "text-stone-500", label: "Not checked" },
 };
 
@@ -36,19 +36,19 @@ const overallTone: Record<
   operational: {
     title: "All systems operational",
     body: "The API and database are responding normally.",
-    panel: "bg-emerald-50 text-emerald-950 ring-emerald-200",
+    panel: "bg-good-soft text-good-ink ring-good-line",
     dot: "up",
   },
   degraded: {
     title: "Database unreachable",
     body: "The API is responding but cannot reach the database.",
-    panel: "bg-amber-50 text-amber-950 ring-amber-200",
+    panel: "bg-warn-soft text-warn-ink ring-warn-line",
     dot: "degraded",
   },
   outage: {
     title: "API unreachable",
     body: "The server did not respond. Check your connection or try again shortly.",
-    panel: "bg-rose-50 text-rose-950 ring-rose-200",
+    panel: "bg-bad-soft text-bad-ink ring-bad-line",
     dot: "down",
   },
 };
@@ -107,7 +107,7 @@ function StatusLayout(props: { children: JSX.Element }) {
     });
   });
   return (
-    <main class="min-h-screen bg-stone-100 px-4 py-12 text-stone-900 sm:py-20">
+    <main class="min-h-screen bg-paper px-4 py-12 text-stone-900 sm:py-20">
       <div class="mx-auto max-w-lg">
         <header class="mb-6 flex items-baseline justify-between">
           <Link
@@ -131,7 +131,7 @@ export function CheckHealthPending() {
     <StatusLayout>
       <section
         role="status"
-        class="rounded-2xl bg-white p-6 ring-1 ring-stone-200"
+        class="rounded-2xl bg-surface p-6 ring-1 ring-stone-200"
       >
         <div class="flex items-center gap-3">
           <StatusDot state="unknown" large />
@@ -169,7 +169,7 @@ export function CheckHealth() {
         <p class="mt-2 pl-7 text-sm opacity-80">{overall().body}</p>
       </section>
 
-      <ul class="mt-4 divide-y divide-stone-100 rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
+      <ul class="mt-4 divide-y divide-stone-100 rounded-2xl bg-surface shadow-sm ring-1 ring-stone-200">
         <ComponentRow
           name="API server"
           metric="round trip"

@@ -262,8 +262,8 @@ on history the cloud copy does not hold are refused with 422
 `missing_dependencies`, and the webapp then sends the complete snapshot once.
 
 Preferences say how an account's maps look and where they are saved, for all of
-them (`global`) or for one (`map`), and give the account's answer about
-analytics (global only). They live in `mindgrab_loro.preferences`, not in the
+them (`global`) or for one (`map`), and give the account's theme and its
+answer about analytics (both global only). They live in `mindgrab_loro.preferences`, not in the
 documents. A map preference names its map by id without referring to
 `projects`: a map saved only in the browser has no row there, and its
 preferences still follow the account. `mindgrab_state::Preference` types each

@@ -13,6 +13,7 @@ import type {
   PreferenceName,
   PreferenceScope,
   SavingPreferences,
+  Theme,
 } from "./preferences";
 import type { CloudStatus } from "./project-sync";
 import { ShortcutsSettings } from "./ShortcutsSettings";
@@ -44,6 +45,9 @@ export function PreferencesDialog(props: {
   onExport: () => void;
   // Starts sign-in; absent while signed in or while the account is checked.
   onSignIn?: () => void;
+  // The theme the app wears, on every map.
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
   // What a scroll wheel does on the canvas, on this device.
   wheelMode: "pan" | "zoom";
   onWheelMode: (mode: "pan" | "zoom") => void;
@@ -51,6 +55,7 @@ export function PreferencesDialog(props: {
   let firstSwitch: HTMLButtonElement | undefined;
   const sections = () => [
     { id: "saving" as const, label: "Saving" },
+    { id: "appearance" as const, label: "Appearance" },
     { id: "colors" as const, label: "Colors" },
     { id: "connections" as const, label: "Connections" },
     { id: "backup" as const, label: "Backup" },
@@ -106,9 +111,6 @@ export function PreferencesDialog(props: {
                   what={section().what}
                 />
               )}
-            </Show>
-            <Show when={current() === "shortcuts"}>
-              <GlobalScopeRow what="Shortcuts are the same in every map." />
             </Show>
             <h3 class="mb-2 text-base font-semibold text-stone-900">
               {sections().find((item) => item.id === current())?.label}
@@ -215,7 +217,7 @@ export function PreferencesDialog(props: {
                   (!props.saving.cloud || !props.signedIn)
                 }
               >
-                <div class="mt-8 max-w-2xl rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
+                <div class="mt-8 max-w-2xl rounded-xl border border-warn-line bg-warn-soft p-4 text-sm leading-6 text-warn-ink">
                   <p class="font-semibold">
                     Maps that follow these switches live only in memory.
                   </p>
@@ -232,7 +234,7 @@ export function PreferencesDialog(props: {
                   (!props.saving.cloud || !props.signedIn)
                 }
               >
-                <div class="mt-8 max-w-2xl rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
+                <div class="mt-8 max-w-2xl rounded-xl border border-warn-line bg-warn-soft p-4 text-sm leading-6 text-warn-ink">
                   <p class="font-semibold">This map lives only in memory.</p>
                   <p>
                     Export a backup before closing or reloading this tab. Import
@@ -274,7 +276,7 @@ export function PreferencesDialog(props: {
                   "message" in props.cloudStatus
                 }
               >
-                <p role="alert" class="mt-3 text-sm text-amber-900">
+                <p role="alert" class="mt-3 text-sm text-warn">
                   Cloud deletion has not been confirmed.{" "}
                   {props.cloudStatus && "message" in props.cloudStatus
                     ? props.cloudStatus.message
@@ -282,7 +284,7 @@ export function PreferencesDialog(props: {
                 </p>
               </Show>
               <Show when={props.error}>
-                <p role="alert" class="mt-3 text-sm text-red-700">
+                <p role="alert" class="mt-3 text-sm text-bad">
                   {props.error}
                 </p>
                 <button
@@ -298,6 +300,34 @@ export function PreferencesDialog(props: {
                   Retry
                 </button>
               </Show>
+            </Show>
+            <Show when={current() === "appearance"}>
+              <fieldset class="grid max-w-2xl gap-2 sm:grid-cols-3">
+                <legend class="sr-only">Theme</legend>
+                <For each={THEMES}>
+                  {(option) => (
+                    <label class="choice-card flex-col">
+                      <ThemePreview theme={option.theme} />
+                      <span class="flex items-start gap-2">
+                        <input
+                          type="radio"
+                          name="theme"
+                          checked={props.theme === option.theme}
+                          onChange={() => props.onTheme(option.theme)}
+                        />
+                        <span>
+                          <span class="block font-medium text-stone-800">
+                            {option.label}
+                          </span>
+                          <span class="block text-xs text-stone-500">
+                            {option.description}
+                          </span>
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </For>
+              </fieldset>
             </Show>
             <Show when={current() === "colors"}>
               <ColorSettings
@@ -465,32 +495,8 @@ function ScopeRow(props: {
   );
 }
 
-// The scope row of a section that only has settings for all maps, such as
-// Shortcuts: the same control, held at all maps.
-function GlobalScopeRow(props: { what: string }) {
-  return (
-    <div class="preferences-scope">
-      <div class="flex flex-wrap items-center gap-2">
-        <label for="preference-scope" class="text-sm text-stone-600">
-          Applying settings for
-        </label>
-        <select
-          id="preference-scope"
-          class="scope-select"
-          disabled
-          aria-describedby="preference-scope-fixed"
-        >
-          <option value="global">All maps</option>
-        </select>
-      </div>
-      <p id="preference-scope-fixed" class="mt-2 text-sm text-stone-500">
-        {props.what}
-      </p>
-    </div>
-  );
-}
-
-// The sections whose settings apply to this map or to all maps.
+// The sections whose settings apply to this map or to all maps. The rest,
+// such as Appearance and Shortcuts, are for all maps and show no scope.
 const SCOPED: Partial<
   Record<PreferenceTab, { names: PreferenceName[]; what: string }>
 > = {
@@ -517,6 +523,121 @@ const LINK_STYLES: { style: LinkStyle; label: string; description: string }[] =
       description: "A curve from the idea to each child.",
     },
   ];
+
+const THEMES: { theme: Theme; label: string; description: string }[] = [
+  {
+    theme: "light",
+    label: "Light",
+    description: "A light canvas and panels.",
+  },
+  {
+    theme: "dark",
+    label: "Dark",
+    description: "A dark canvas and panels.",
+  },
+  {
+    theme: "system",
+    label: "System",
+    description: "Follows your device.",
+  },
+];
+
+// The app in miniature, wearing a theme: a map on the canvas with its
+// toolbars. It is drawn with the tokens of the theme it names (see
+// `data-theme` in index.css), so the picture changes with the stylesheet.
+// The one for the device is light with its right half dark.
+function ThemePreview(props: { theme: Theme }) {
+  const scene = (theme: "light" | "dark", from = 0) => (
+    <svg
+      data-theme={theme}
+      aria-hidden="true"
+      x={from}
+      width={136 - from}
+      height="80"
+      viewBox={`${from} 0 ${136 - from} 80`}
+    >
+      <rect class="theme-preview-paper" width="136" height="80" />
+      <path
+        class="theme-preview-link"
+        d="M74 40h9M83 40V27.5q0-3 3-3h6M83 40h9M83 40v12.5q0 3 3 3h6"
+      />
+      <rect class="theme-preview-root" x="44" y="33" width="30" height="14" />
+      <rect class="theme-preview-card" x="92" y="20" width="32" height="9" />
+      <rect fill="#bedbff" x="92" y="35.5" width="24" height="9" />
+      <rect fill="#fff085" x="92" y="51" width="28" height="9" />
+      <For each={ISLANDS}>
+        {(island) => (
+          <>
+            <rect
+              class="theme-preview-island"
+              x={island.x}
+              y={island.y}
+              width={island.width}
+              height="10"
+              rx="3"
+            />
+            <For each={island.marks}>
+              {(mark) => (
+                <rect
+                  class={
+                    mark.accent ? "theme-preview-accent" : "theme-preview-ink"
+                  }
+                  x={island.x + mark.x}
+                  y={island.y + (mark.accent ? 2.5 : 4)}
+                  width={mark.width}
+                  height={mark.accent ? 5 : 2}
+                  rx={mark.accent ? 1.5 : 1}
+                />
+              )}
+            </For>
+          </>
+        )}
+      </For>
+    </svg>
+  );
+  return (
+    <svg viewBox="0 0 136 80" class="theme-preview" aria-hidden="true">
+      {scene(props.theme === "dark" ? "dark" : "light")}
+      <Show when={props.theme === "system"}>{scene("dark", 68)}</Show>
+    </svg>
+  );
+}
+// The toolbars in the picture: the map's name, the tools and the selection's.
+const ISLANDS: {
+  x: number;
+  y: number;
+  width: number;
+  marks: { x: number; width: number; accent?: boolean }[];
+}[] = [
+  {
+    x: 6,
+    y: 6,
+    width: 38,
+    marks: [
+      { x: 2.5, width: 5, accent: true },
+      { x: 10.5, width: 18 },
+    ],
+  },
+  {
+    x: 102,
+    y: 6,
+    width: 28,
+    marks: [
+      { x: 4, width: 8 },
+      { x: 16, width: 8 },
+    ],
+  },
+  {
+    x: 46,
+    y: 66,
+    width: 44,
+    marks: [
+      { x: 4, width: 10 },
+      { x: 17, width: 10 },
+      { x: 30, width: 10 },
+    ],
+  },
+];
 
 // A parent and three children drawn in a style, with the map's own lines.
 function LinkPreview(props: { style: LinkStyle }) {
@@ -554,7 +675,7 @@ function LinkPreview(props: { style: LinkStyle }) {
             width={node.width}
             height={node.height}
             rx="1"
-            class={index() === 0 ? "fill-stone-800" : "fill-white"}
+            class={index() === 0 ? "fill-(--root)" : "fill-(--card)"}
           />
         )}
       </For>

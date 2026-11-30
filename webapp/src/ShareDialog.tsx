@@ -202,7 +202,7 @@ export function ShareDialog(props: {
               : ""}
         </p>
         <Show when={error()}>
-          <p role="alert" class="mt-3 text-sm text-red-700">
+          <p role="alert" class="mt-3 text-sm text-bad">
             {error()}
           </p>
           <button

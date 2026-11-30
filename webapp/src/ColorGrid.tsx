@@ -11,7 +11,7 @@ import { TAILWIND_PALETTE } from "./tailwind-palette";
 
 const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
 
-// Every color a person can choose: the white card on its own row, then
+// Every color a person can choose: the default card on its own row, then
 // Tailwind's palette, a row per hue, lightest shade first, the greys last.
 // Arrow keys move through it as a grid, so it is one tab stop.
 export function ColorGrid(props: {
@@ -22,7 +22,7 @@ export function ColorGrid(props: {
   marked?: (color: NodeColor) => boolean;
   // Hue names down the side and shade numbers across the top.
   labeled?: boolean;
-  // For a central idea, on which the white card is the dark default.
+  // For a central idea, whose default card is the opposite tone.
   root?: boolean;
   onPress: (color: NodeColor, event: MouseEvent) => void;
   // The color pointed at or reached from the keyboard, then undefined.
@@ -39,13 +39,13 @@ export function ColorGrid(props: {
     ),
   ];
   // One tab stop: the cell that has focus, else the first pressed color,
-  // else white.
+  // else the default.
   const [focused, setFocused] = createSignal<NodeColor>();
   const stop = () =>
     focused() ?? colors.find((color) => props.pressed(color)) ?? "slate";
   let grid!: HTMLElement;
 
-  // White sits above the first row: Down from it starts the palette, Up from
+  // The default sits above the first row: Down from it starts the palette, Up from
   // the first row returns to it.
   function move(e: KeyboardEvent) {
     const buttons = Array.from(grid.querySelectorAll("button"));
@@ -81,11 +81,11 @@ export function ColorGrid(props: {
     buttons[next]?.focus();
   }
 
-  const button = (color: NodeColor, fill?: string, ink = "black") => (
+  const button = (color: NodeColor, fill?: string, ink = "currentColor") => (
     <button
       type="button"
-      class={fill ? "color-cell" : "color-cell color-cell-white"}
-      aria-label={colorLabel(color, props.root)}
+      class={fill ? "color-cell" : "color-cell color-cell-default"}
+      aria-label={colorLabel(color)}
       aria-pressed={props.pressed(color)}
       title={props.title(color)}
       tabIndex={color === stop() ? 0 : -1}
@@ -93,7 +93,7 @@ export function ColorGrid(props: {
         fill
           ? { background: fill }
           : props.root
-            ? { background: "var(--color-slate-800)", color: "white" }
+            ? { background: "var(--root)", color: "var(--root-ink)" }
             : undefined
       }
       onPointerEnter={() => props.onPoint?.(color)}
@@ -104,7 +104,7 @@ export function ColorGrid(props: {
       onBlur={() => props.onPoint?.(undefined)}
       {...press((e) => props.onPress(color, e))}
     >
-      <Show when={!fill}>{colorLabel(color, props.root)}</Show>
+      <Show when={!fill}>{colorLabel(color)}</Show>
       {/* The dot takes the color text would on that fill, so it always shows. */}
       <Show when={props.marked?.(color)}>
         <span

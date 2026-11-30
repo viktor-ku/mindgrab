@@ -11,14 +11,16 @@ import type {
   PreferenceRow,
   PreferenceScope,
   PreferenceTarget,
+  Theme,
 } from "./generated/mindgrab-state/model";
 import type { LoroApi } from "./loro-api";
 import { DEFAULT_LINK_STYLE } from "./mind-map";
 import { isNodeColor, isPickable } from "./node-colors";
 
 // How a person wants Mindgrab to work: how their maps look, where they are
-// saved, and their answer about analytics. A preference is set for all of
-// their maps (global) or for one map, whose own value wins. Each repository
+// saved, the theme the app wears, and their answer about analytics. A
+// preference is set for all of their maps (global) or for one map, whose own
+// value wins. Each repository
 // keeps them in its browser storage, so they hold offline; an account's also
 // sync with its preferences in the cloud.
 
@@ -31,6 +33,7 @@ export type {
   PreferenceRow,
   PreferenceScope,
   PreferenceTarget,
+  Theme,
 };
 export type PreferenceValues = {
   [Name in PreferenceName]: Extract<Preference, { name: Name }>["value"];
@@ -53,11 +56,16 @@ export const PREFERENCE_NAMES = [
   "saveLocally",
   "saveInCloud",
   "analyticsConsent",
+  "theme",
 ] as const satisfies readonly PreferenceName[];
-// Consent to analytics is the person's, never one map's.
-export const perMap = (name: PreferenceName) => name !== "analyticsConsent";
 // What a map uses: every preference a map can set, each with a default.
-export type MapPreferences = Omit<PreferenceValues, "analyticsConsent">;
+// Consent to analytics and the app's theme are the person's, never one map's.
+export type MapPreferences = Omit<
+  PreferenceValues,
+  "analyticsConsent" | "theme"
+>;
+export const perMap = (name: PreferenceName): name is keyof MapPreferences =>
+  name !== "analyticsConsent" && name !== "theme";
 export const DEFAULT_PREFERENCES: MapPreferences = {
   quickColors: [...DEFAULT_QUICK_COLORS],
   newIdeaColor: "slate",
@@ -71,7 +79,7 @@ export const NO_PREFERENCES: PreferenceLevels = { global: {}, map: {} };
 export function resolvePreferences(
   levels: PreferenceLevels = NO_PREFERENCES,
 ): MapPreferences {
-  const { analyticsConsent: _, ...global } = levels.global;
+  const { analyticsConsent: _, theme: __, ...global } = levels.global;
   return { ...DEFAULT_PREFERENCES, ...global, ...levels.map };
 }
 
@@ -120,6 +128,7 @@ export const QuickColorsSchema = z
   );
 export const LinkStyleSchema = z.enum(["freeform", "rounded", "square"]);
 export const AnalyticsConsentSchema = z.enum(["granted", "denied"]);
+export const ThemeSchema = z.enum(["light", "dark", "system"]);
 const VALUE_SCHEMAS = {
   quickColors: QuickColorsSchema,
   newIdeaColor: PickableColorSchema,
@@ -127,6 +136,7 @@ const VALUE_SCHEMAS = {
   saveLocally: z.boolean(),
   saveInCloud: z.boolean(),
   analyticsConsent: AnalyticsConsentSchema,
+  theme: ThemeSchema,
 } satisfies Record<PreferenceName, z.ZodType>;
 
 function parseValue<Name extends PreferenceName>(
@@ -440,22 +450,30 @@ export class PreferenceStore {
 }
 
 // Syncs an account's preferences, then gives the account this browser's
-// answer about analytics if a pull, just done, shows it has none. Offline, or
-// while pulls fail, nothing is given: the cookie keeps deciding for this
-// browser and the account keeps what it has.
+// answer about analytics, and the theme chosen in it, where a pull, just
+// done, shows it has none. Offline, or while pulls fail, nothing is given:
+// the cookie keeps deciding for this browser and the account keeps what it
+// has. A browser that follows the device has no theme to give.
 export async function syncAccountPreferences(
   store: PreferenceStore,
   api: LoroApi,
   signal: AbortSignal,
   consent: AnalyticsConsent | "pending",
+  theme: Theme = "system",
 ) {
   await store.sync(api, signal);
-  if (consent === "pending") return;
-  // An answer given here since the pull, or by another tab, is kept.
-  if (
-    await store.seed(preferenceRow("global", null, "analyticsConsent", consent))
-  )
-    await store.sync(api, signal);
+  const given = [
+    ...(consent === "pending"
+      ? []
+      : [preferenceRow("global", null, "analyticsConsent", consent)]),
+    ...(theme === "system"
+      ? []
+      : [preferenceRow("global", null, "theme", theme)]),
+  ];
+  // A value set here since the pull, or by another tab, is kept.
+  let seeded = false;
+  for (const row of given) seeded = (await store.seed(row)) || seeded;
+  if (seeded) await store.sync(api, signal);
 }
 
 // Gives a copied map what its original used: what it set for itself, and
@@ -475,8 +493,8 @@ export async function copyMapPreferences(
   const own: PreferenceLevel = {};
   const clear: PreferenceTarget[] = [];
   for (const name of PREFERENCE_NAMES) {
-    // Consent is the person's, never a map's.
-    if (name === "analyticsConsent") continue;
+    // Consent and the theme are the person's, never a map's.
+    if (!perMap(name)) continue;
     const value = source.map[name] ?? used[name];
     if (source.map[name] !== undefined || !sameValue(value, there[name]))
       Object.assign(own, { [name]: value });
