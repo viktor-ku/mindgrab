@@ -1727,8 +1727,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // it was chosen here signed out (see seedTheme).
   // While a choice made here is still being stored, what is read back may be
   // the one before it, and is not worn.
+  // An account's workspace keeps its theme even while its session has
+  // lapsed; only the anonymous one's is this browser's own.
   const themeFrom = () =>
-    syncedAccount(workspace()) === undefined ? "here" : "account";
+    workspace().scope.namespace === ANONYMOUS_NAMESPACE ? "here" : "account";
   createEffect(() => {
     if (ownQuery.isPlaceholderData || preferenceMutation.isPending) return;
     const chosen = ownQuery.data?.global.theme;
