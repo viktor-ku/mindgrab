@@ -1651,11 +1651,17 @@ kbd {
    what is pressed and what the keyboard moves between. */
 .choice-cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 18rem);
   gap: 0.5rem;
   min-width: 0;
   /* Past this the pictures outgrow what they show. */
   max-width: 48rem;
+}
+/* On a phone three in a row leave a label no room beside its tick. */
+@media (min-width: 640px) {
+  .choice-cards {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .choice-card {
   position: relative;
