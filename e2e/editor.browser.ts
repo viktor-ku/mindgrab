@@ -221,7 +221,7 @@ async function uploadProject(json: string) {
   );
   const previous = await call("projectId");
   const chooser = page.waitForEvent("filechooser");
-  await projectMenu("Import backup…");
+  await projectMenu("Import backup");
   await (await chooser).setFiles({
     name: "Portable.mindgrab.json",
     mimeType: "application/json",
@@ -438,21 +438,24 @@ test("? opens the shortcuts in the preferences, held at all maps", async () => {
   ).toBe("true");
   expect(await dialog.getByText("Select all ideas to color").count()).toBe(1);
   // Shortcuts are for all maps only, so there is no scope to choose.
-  const scope = dialog.getByLabel("Applying settings for");
+  const scope = dialog.getByRole("group", { name: "Applies to" });
   expect(await scope.count()).toBe(0);
   // The long list scrolls inside the section, not the dialog's frame.
   expect(
     await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight),
   ).toBe(true);
   // What scrolling does is still a choice, kept on this device.
-  await dialog.getByText("Scroll zooms").click();
+  await dialog.getByRole("button", { name: "Zooms", exact: true }).click();
   expect(
     await page.evaluate(() => localStorage.getItem("mindgrab:wheel-mode")),
   ).toBe("zoom");
   // Other sections still choose between this map and all maps.
   await dialog.getByRole("button", { name: "Colors", exact: true }).click();
-  expect(await scope.isDisabled()).toBe(false);
-  expect(await scope.inputValue()).toBe("map");
+  expect(
+    await scope
+      .getByRole("button", { name: "This map" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
 });
 
 test("the theme follows the device until one is chosen, and is kept", async () => {
@@ -485,7 +488,9 @@ test("the theme follows the device until one is chosen, and is kept", async () =
   const dialog = page.getByRole("dialog", { name: "Preferences" });
   await dialog.getByRole("button", { name: "Appearance", exact: true }).click();
   await dialog.getByRole("radio", { name: /^System/ }).waitFor();
-  expect(await dialog.getByLabel("Applying settings for").count()).toBe(0);
+  expect(await dialog.getByRole("group", { name: "Applies to" }).count()).toBe(
+    0,
+  );
   expect(await dialog.getByRole("radio", { name: /^System/ }).isChecked()).toBe(
     true,
   );
@@ -1106,7 +1111,7 @@ test("a backup downloads offline and imports twice with fresh identities and emp
   await edit(secondNodes[0]);
   await editor().fill("Only the second import");
   await page.keyboard.press("Escape");
-  await projectMenu("Open map…");
+  await projectMenu("Open map");
   await page.locator("#saved-projects").waitFor();
   expect(
     await page.getByRole("menuitem", { name: /^Portable · / }).count(),
@@ -1157,7 +1162,7 @@ test("the map exports as a PNG, an SVG or a copied image, whole or one branch", 
     return { width: view.getUint32(16), height: view.getUint32(20) };
   };
 
-  await projectMenu("Export image…");
+  await projectMenu("Export image");
   await dialog.getByRole("img", { name: "Preview of the map" }).waitFor();
   const png = await save("PNG");
   expect(png.name).toBe("Pictured.png");

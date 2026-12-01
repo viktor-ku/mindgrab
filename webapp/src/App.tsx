@@ -5118,7 +5118,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         aria-controls="saved-projects"
         {...press(() => (showLoad() ? setShowLoad(false) : void openLoad()))}
       >
-        Open map…
+        Open map
         <ChevronRightIcon
           class={`ml-auto size-4 transition-transform duration-100 ${showLoad() ? "rotate-90" : ""}`}
         />
@@ -5398,7 +5398,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   importProjectFromFile();
                 })}
               >
-                Import backup…
+                Import backup
               </button>
               <div class="menu-divider" />
               <button
@@ -5423,13 +5423,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 role="menuitem"
                 class="menu-item"
                 aria-haspopup="dialog"
-                aria-label="Export image…"
+                aria-label="Export image"
                 {...press(() => {
                   setMenuOpen(false);
                   openImageExport();
                 })}
               >
-                Image…
+                Image
                 <kbd class="ml-auto">
                   {MOD_LABEL}
                   {SHIFT_LABEL}E
@@ -5474,7 +5474,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   setShowShare(true);
                 })}
               >
-                Share link…
+                Share link
               </button>
               <button
                 type="button"
@@ -5489,7 +5489,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   setShowPreferences(true);
                 })}
               >
-                Preferences…
+                Preferences
               </button>
             </fieldset>
           </div>
@@ -6700,14 +6700,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               aria-haspopup="dialog"
               {...press(fromPanel(() => setShowShare(true)))}
             >
-              Share link…
+              Share link
             </button>
             <button
               type="button"
               class="menu-item"
               {...press(fromPanel(importProjectFromFile))}
             >
-              Import backup…
+              Import backup
             </button>
             <button
               type="button"
@@ -6728,7 +6728,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   aria-haspopup="dialog"
                   {...press(fromPanel(openImageExport))}
                 >
-                  Image…
+                  Image
                 </button>
                 <button
                   type="button"
@@ -6759,7 +6759,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 }),
               )}
             >
-              Preferences…
+              Preferences
             </button>
           </fieldset>
           <AccountControls

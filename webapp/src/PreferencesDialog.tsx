@@ -1,9 +1,20 @@
+import type { JSX } from "solid-js";
 import { For, Show } from "solid-js";
 import { analyticsEnabled, consent, setConsent } from "./analytics";
 import type { PreferenceTab } from "./app-search";
 import { ColorSettings } from "./ColorSettings";
 import { Dialog } from "./Dialog";
-import { LockIcon, UndoIcon } from "./icons";
+import {
+  BranchIcon,
+  CheckIcon,
+  CloudIcon,
+  ContrastIcon,
+  DropletIcon,
+  KeyboardIcon,
+  LockIcon,
+  ShieldIcon,
+  UndoIcon,
+} from "./icons";
 import { connectionPath } from "./mind-map";
 import { press } from "./press";
 import type {
@@ -17,6 +28,21 @@ import type {
 } from "./preferences";
 import type { CloudStatus } from "./project-sync";
 import { ShortcutsSettings } from "./ShortcutsSettings";
+
+// The sections, in the order the side lists them: what a map can set for
+// itself first, then what is the same on every map.
+const SECTIONS: {
+  id: PreferenceTab;
+  label: string;
+  icon: (props: { class?: string }) => JSX.Element;
+}[] = [
+  { id: "saving", label: "Saving", icon: CloudIcon },
+  { id: "colors", label: "Colors", icon: DropletIcon },
+  { id: "connections", label: "Connections", icon: BranchIcon },
+  { id: "appearance", label: "Appearance", icon: ContrastIcon },
+  { id: "shortcuts", label: "Shortcuts", icon: KeyboardIcon },
+  { id: "privacy", label: "Privacy", icon: ShieldIcon },
+];
 
 export function PreferencesDialog(props: {
   open: boolean;
@@ -53,22 +79,18 @@ export function PreferencesDialog(props: {
   onWheelMode: (mode: "pan" | "zoom") => void;
 }) {
   let firstSwitch: HTMLButtonElement | undefined;
-  const sections = () => [
-    { id: "saving" as const, label: "Saving" },
-    { id: "appearance" as const, label: "Appearance" },
-    { id: "colors" as const, label: "Colors" },
-    { id: "connections" as const, label: "Connections" },
-    { id: "backup" as const, label: "Backup" },
-    { id: "shortcuts" as const, label: "Shortcuts" },
-    // Only in builds that collect analytics.
-    ...(analyticsEnabled ? [{ id: "privacy" as const, label: "Privacy" }] : []),
-  ];
+  // Privacy is only in builds that collect analytics.
+  const sections = () =>
+    SECTIONS.filter((item) => item.id !== "privacy" || analyticsEnabled);
   // A section that is not offered, such as Privacy without analytics, shows
   // saving.
   const current = () =>
     sections().some((item) => item.id === props.section)
       ? (props.section as PreferenceTab)
       : "saving";
+  // Without an account cloud saving cannot run, so local off means memory only.
+  const memoryOnly = () =>
+    !props.saving.local && (!props.saving.cloud || !props.signedIn);
   return (
     <Dialog
       open={props.open}
@@ -77,361 +99,382 @@ export function PreferencesDialog(props: {
       closeLabel="Close preferences"
       variant="center"
       size="large"
+      bare
     >
       <div class="flex min-h-0 flex-1 flex-col sm:flex-row">
-        <nav
-          aria-label="Preference sections"
-          class="preferences-nav flex shrink-0 gap-1 overflow-x-auto border-b border-stone-100 p-3 sm:w-52 sm:flex-col sm:border-r sm:border-b-0"
-        >
-          <For each={sections()}>
-            {(item) => (
-              <button
-                type="button"
-                class="menu-item w-auto! shrink-0 sm:w-full!"
-                aria-current={current() === item.id ? "true" : undefined}
-                {...press(() => props.onSection(item.id))}
-              >
-                {item.label}
-              </button>
-            )}
-          </For>
-        </nav>
-        {/* Positioned so sr-only legends, such as the one in Shortcuts, stay
-            inside this scroller rather than overflowing the dialog. */}
-        <div class="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-5 pb-8">
-          <div class="preferences-body">
-            <Show when={SCOPED[current()]}>
-              {(section) => (
-                <ScopeRow
-                  scope={props.scope}
-                  onScope={props.onScope}
-                  own={props.own}
-                  onReset={props.onReset}
-                  names={section().names}
-                  what={section().what}
-                />
+        <div class="preferences-side">
+          <h2 class="preferences-title font-display">Preferences</h2>
+          <nav aria-label="Preference sections" class="preferences-nav">
+            <For each={sections()}>
+              {(item) => (
+                <button
+                  type="button"
+                  class="menu-item"
+                  aria-current={current() === item.id ? "true" : undefined}
+                  // Where the sections every map shares begin.
+                  data-break={item.id === "appearance" ? "" : undefined}
+                  {...press(() => props.onSection(item.id))}
+                >
+                  {item.icon({ class: "size-4.5 shrink-0" })}
+                  {item.label}
+                </button>
               )}
-            </Show>
-            <h3 class="mb-2 text-base font-semibold text-stone-900">
+            </For>
+          </nav>
+        </div>
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Stays put while the section scrolls, and stands where it does
+              in every section, with or without a scope beside it. */}
+          <header class="preferences-head">
+            <h3 class="font-display text-xl font-semibold">
               {sections().find((item) => item.id === current())?.label}
             </h3>
-            <Show when={current() === "saving"}>
-              <p class="mb-6 text-sm leading-6 text-stone-600">
-                {props.scope === "map"
-                  ? "Choose where this map is saved. Turning a switch off deletes its existing copy from that location. Your open map stays available in this tab."
-                  : "Choose where your maps are saved, unless a map chooses for itself. Turning a switch off deletes a map's copy from that location the next time the map opens."}
-              </p>
-              <div class="flex max-w-2xl flex-col gap-6">
-                <For
-                  each={[
-                    {
-                      key: "local" as const,
-                      label: "Save locally",
-                      description: "Keep a copy in this browser.",
-                    },
-                    {
-                      key: "cloud" as const,
-                      label: "Save in Mindgrab Cloud",
-                      description:
-                        "Keep a copy in your account and sync across devices.",
-                    },
-                  ]}
-                >
-                  {(option) => {
-                    // Cloud saving needs an account, so until there is one the row is
-                    // locked and offers sign-in instead of a switch that does nothing.
-                    const locked = () =>
-                      option.key === "cloud" && !props.signedIn;
-                    return (
-                      <div class="flex items-start justify-between gap-5">
-                        <div>
-                          <p
-                            id={`saving-${option.key}`}
-                            class="flex items-center gap-1.5 font-medium"
-                            classList={{ "text-stone-500": locked() }}
-                          >
-                            {option.label}
-                            <Show when={locked()}>
-                              <LockIcon class="size-4 text-stone-400" />
-                            </Show>
-                          </p>
-                          <p
-                            id={`saving-${option.key}-description`}
-                            class="mt-1 text-sm leading-5 text-stone-500"
-                          >
-                            {locked()
-                              ? "Sign in to keep a copy in your account and sync across devices."
-                              : option.description}
-                          </p>
-                        </div>
-                        <Show
-                          when={!locked()}
-                          fallback={
-                            <button
-                              type="button"
-                              class="map-control outlined shrink-0"
-                              aria-describedby={`saving-${option.key}-description`}
-                              // Absent while the account is still being checked.
-                              disabled={!props.onSignIn}
-                              {...press(() => props.onSignIn?.())}
-                            >
-                              Sign in
-                            </button>
-                          }
-                        >
-                          <button
-                            ref={(el) => {
-                              if (option.key === "local") firstSwitch = el;
-                            }}
-                            type="button"
-                            role="switch"
-                            aria-checked={props.saving[option.key]}
-                            aria-labelledby={`saving-${option.key}`}
-                            aria-describedby={`saving-${option.key}-description`}
-                            class="saving-switch"
-                            aria-disabled={props.busy}
-                            data-busy={props.busy ? "" : undefined}
-                            {...press(() => {
-                              if (props.busy) return;
-                              props.onChange({
-                                ...props.saving,
-                                [option.key]: !props.saving[option.key],
-                              });
-                            })}
-                          >
-                            <span>
-                              {props.saving[option.key] ? "On" : "Off"}
-                            </span>
-                          </button>
-                        </Show>
-                      </div>
-                    );
-                  }}
+            <Show when={SCOPED[current()]}>
+              <fieldset class="style-segments inline" aria-label="Applies to">
+                <For each={SCOPES}>
+                  {(option) => (
+                    <button
+                      type="button"
+                      class="style-segment"
+                      aria-pressed={props.scope === option.scope}
+                      {...press(() => props.onScope(option.scope))}
+                    >
+                      {option.label}
+                    </button>
+                  )}
                 </For>
+              </fieldset>
+            </Show>
+          </header>
+          {/* Positioned so sr-only legends, such as the one in Shortcuts, stay
+              inside this scroller rather than overflowing the dialog. */}
+          <div class="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-8">
+            <div class="preferences-body">
+              {/* One line under every title: which maps the section is for. */}
+              <div class="preferences-note">
+                <Show
+                  when={SCOPED[current()]}
+                  fallback={
+                    <p>
+                      {current() === "shortcuts"
+                        ? "Press ? with nothing selected to open this list from the map. The keys cannot be changed yet."
+                        : current() === "privacy"
+                          ? "With your permission, we use cookies to learn how Mindgrab is used, such as how many ideas a map has and which features are opened, and link this to your account when you sign in. Your maps, notes, and project names are never sent. If you decline, we only count usage anonymously, without cookies."
+                          : "For every map."}
+                    </p>
+                  }
+                >
+                  {(section) => (
+                    <ScopeNote
+                      scope={props.scope}
+                      own={props.own}
+                      onReset={props.onReset}
+                      names={section().names}
+                      what={section().what}
+                    />
+                  )}
+                </Show>
               </div>
-              {/* Without an account cloud saving cannot run, so local off means memory only. */}
-              <Show
-                when={
-                  props.scope === "global" &&
-                  !props.saving.local &&
-                  (!props.saving.cloud || !props.signedIn)
-                }
-              >
-                <div class="mt-8 max-w-2xl rounded-xl border border-warn-line bg-warn-soft p-4 text-sm leading-6 text-warn-ink">
-                  <p class="font-semibold">
-                    Maps that follow these switches live only in memory.
-                  </p>
-                  <p>
-                    Export a backup of each one before closing or reloading its
-                    tab.
-                  </p>
+              <Show when={current() === "saving"}>
+                <div class="settings">
+                  <For
+                    each={[
+                      {
+                        key: "local" as const,
+                        label: "Save locally",
+                        description: "Keep a copy in this browser.",
+                      },
+                      {
+                        key: "cloud" as const,
+                        label: "Save in Mindgrab Cloud",
+                        description:
+                          "Keep a copy in your account and sync across devices.",
+                      },
+                    ]}
+                  >
+                    {(option) => {
+                      // Cloud saving needs an account, so until there is one the row is
+                      // locked and offers sign-in instead of a switch that does nothing.
+                      const locked = () =>
+                        option.key === "cloud" && !props.signedIn;
+                      return (
+                        <div class="setting">
+                          <div>
+                            <p
+                              id={`saving-${option.key}`}
+                              class="setting-label"
+                              classList={{ "text-stone-500": locked() }}
+                            >
+                              {option.label}
+                              <Show when={locked()}>
+                                <LockIcon class="size-4 shrink-0 text-stone-400" />
+                              </Show>
+                            </p>
+                            {/* What turning it off costs is said on the switch
+                                that does it. */}
+                            <p
+                              id={`saving-${option.key}-description`}
+                              class="setting-description"
+                            >
+                              {locked()
+                                ? "Sign in to keep a copy in your account and sync across devices."
+                                : `${option.description} ${
+                                    props.scope === "map"
+                                      ? "Turning it off deletes that copy."
+                                      : "Turning it off deletes a map's copy the next time the map opens."
+                                  }`}
+                            </p>
+                          </div>
+                          <Show
+                            when={!locked()}
+                            fallback={
+                              <button
+                                type="button"
+                                class="map-control outlined shrink-0"
+                                aria-describedby={`saving-${option.key}-description`}
+                                // Absent while the account is still being checked.
+                                disabled={!props.onSignIn}
+                                {...press(() => props.onSignIn?.())}
+                              >
+                                Sign in
+                              </button>
+                            }
+                          >
+                            <button
+                              ref={(el) => {
+                                if (option.key === "local") firstSwitch = el;
+                              }}
+                              type="button"
+                              role="switch"
+                              aria-checked={props.saving[option.key]}
+                              aria-labelledby={`saving-${option.key}`}
+                              aria-describedby={`saving-${option.key}-description`}
+                              class="saving-switch"
+                              aria-disabled={props.busy}
+                              data-busy={props.busy ? "" : undefined}
+                              {...press(() => {
+                                if (props.busy) return;
+                                props.onChange({
+                                  ...props.saving,
+                                  [option.key]: !props.saving[option.key],
+                                });
+                              })}
+                            />
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                  {/* A backup is of the open map, whichever maps the switches
+                      are for. */}
+                  <Show when={props.scope === "map"}>
+                    <div class="setting">
+                      <div>
+                        <p class="setting-label">Backup file</p>
+                        <p
+                          id="saving-backup-description"
+                          class="setting-description"
+                        >
+                          Download this map as a file. Import it later, here or
+                          in another browser, to continue working.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        class="map-control outlined shrink-0"
+                        aria-describedby="saving-backup-description"
+                        {...press(props.onExport)}
+                      >
+                        Export backup
+                      </button>
+                    </div>
+                  </Show>
                 </div>
-              </Show>
-              <Show
-                when={
-                  props.scope === "map" &&
-                  !props.saving.local &&
-                  (!props.saving.cloud || !props.signedIn)
-                }
-              >
-                <div class="mt-8 max-w-2xl rounded-xl border border-warn-line bg-warn-soft p-4 text-sm leading-6 text-warn-ink">
-                  <p class="font-semibold">This map lives only in memory.</p>
-                  <p>
-                    Export a backup before closing or reloading this tab. Import
-                    it when you want to continue working.
+                <Show when={memoryOnly()}>
+                  <div class="mt-4 rounded-xl border border-warn-line bg-warn-soft p-4 text-sm leading-6 text-warn-ink">
+                    <Show
+                      when={props.scope === "map"}
+                      fallback={
+                        <>
+                          <p class="font-semibold">
+                            Maps that follow these switches live only in memory.
+                          </p>
+                          <p>
+                            Export a backup of each one before closing or
+                            reloading its tab.
+                          </p>
+                        </>
+                      }
+                    >
+                      <p class="font-semibold">
+                        This map lives only in memory.
+                      </p>
+                      <p>
+                        Export a backup before closing or reloading this tab.
+                        Import it when you want to continue working.
+                      </p>
+                    </Show>
+                  </div>
+                </Show>
+                <Show
+                  when={
+                    props.scope === "map" &&
+                    !props.saving.local &&
+                    props.saving.cloud &&
+                    props.signedIn
+                  }
+                >
+                  <p class="mt-4 text-sm leading-6 text-stone-600">
+                    Wait for the green save dot before leaving, or export a
+                    backup. This browser will not keep a copy.
+                  </p>
+                </Show>
+                <p role="status" class="text-sm text-stone-600 not-empty:mt-4">
+                  {props.busy
+                    ? "Updating storage…"
+                    : props.cloudStatus?.status === "deleting"
+                      ? "Deleting the existing cloud copy…"
+                      : ""}
+                </p>
+                <Show
+                  when={
+                    !props.saving.cloud &&
+                    props.cloudStatus &&
+                    "message" in props.cloudStatus
+                  }
+                >
+                  <p role="alert" class="mt-3 text-sm text-warn">
+                    Cloud deletion has not been confirmed.{" "}
+                    {props.cloudStatus && "message" in props.cloudStatus
+                      ? props.cloudStatus.message
+                      : ""}
+                  </p>
+                </Show>
+                <Show when={props.error}>
+                  <p role="alert" class="mt-3 text-sm text-bad">
+                    {props.error}
                   </p>
                   <button
                     type="button"
                     class="map-control outlined mt-2"
-                    {...press(props.onExport)}
+                    disabled={props.busy}
+                    {...press(() => {
+                      props.onChange(props.saving);
+                      // This button disables itself and then goes away.
+                      firstSwitch?.focus();
+                    })}
                   >
-                    Export backup
+                    Retry
                   </button>
-                </div>
+                </Show>
               </Show>
-              <Show
-                when={
-                  props.scope === "map" &&
-                  !props.saving.local &&
-                  props.saving.cloud &&
-                  props.signedIn
-                }
-              >
-                <p class="mt-8 text-sm leading-6 text-stone-600">
-                  Wait for the green save dot before leaving, or export a
-                  backup. This browser will not keep a copy.
-                </p>
-              </Show>
-              <p role="status" class="mt-6 text-sm text-stone-600">
-                {props.busy
-                  ? "Updating storage…"
-                  : props.cloudStatus?.status === "deleting"
-                    ? "Deleting the existing cloud copy…"
-                    : ""}
-              </p>
-              <Show
-                when={
-                  !props.saving.cloud &&
-                  props.cloudStatus &&
-                  "message" in props.cloudStatus
-                }
-              >
-                <p role="alert" class="mt-3 text-sm text-warn">
-                  Cloud deletion has not been confirmed.{" "}
-                  {props.cloudStatus && "message" in props.cloudStatus
-                    ? props.cloudStatus.message
-                    : ""}
-                </p>
-              </Show>
-              <Show when={props.error}>
-                <p role="alert" class="mt-3 text-sm text-bad">
-                  {props.error}
-                </p>
-                <button
-                  type="button"
-                  class="map-control outlined mt-2"
-                  disabled={props.busy}
-                  {...press(() => {
-                    props.onChange(props.saving);
-                    // This button disables itself and then goes away.
-                    firstSwitch?.focus();
-                  })}
-                >
-                  Retry
-                </button>
-              </Show>
-            </Show>
-            <Show when={current() === "appearance"}>
-              <fieldset class="grid max-w-2xl gap-2 sm:grid-cols-3">
-                <legend class="sr-only">Theme</legend>
-                <For each={THEMES}>
-                  {(option) => (
-                    <label class="choice-card flex-col">
-                      <ThemePreview theme={option.theme} />
-                      <span class="flex items-start gap-2">
+              <Show when={current() === "appearance"}>
+                <fieldset class="choice-cards">
+                  <legend class="sr-only">Theme</legend>
+                  <For each={THEMES}>
+                    {(option) => (
+                      <label class="choice-card">
                         <input
                           type="radio"
                           name="theme"
                           checked={props.theme === option.theme}
                           onChange={() => props.onTheme(option.theme)}
                         />
-                        <span>
-                          <span class="block font-medium text-stone-800">
-                            {option.label}
-                          </span>
-                          <span class="block text-xs text-stone-500">
-                            {option.description}
-                          </span>
+                        <ThemePreview theme={option.theme} />
+                        <span class="choice-card-label">
+                          {option.label}
+                          <CheckIcon class="size-4" />
                         </span>
-                      </span>
-                    </label>
-                  )}
-                </For>
-              </fieldset>
-            </Show>
-            <Show when={current() === "colors"}>
-              <ColorSettings
-                colors={props.colors}
-                onChange={props.onColors}
-                scope={props.scope}
-              />
-            </Show>
-            <Show when={current() === "connections"}>
-              <p class="mb-6 max-w-2xl text-sm leading-6 text-stone-600">
-                {props.scope === "map"
-                  ? "Choose how lines run from an idea to its children in this map."
-                  : "Choose how lines run from an idea to its children in every map without a connection style of its own."}
-              </p>
-              <fieldset class="grid max-w-2xl gap-2 sm:grid-cols-3">
-                <legend class="sr-only">Connection style</legend>
-                <For each={LINK_STYLES}>
-                  {(option) => (
-                    <label class="choice-card flex-col">
-                      <LinkPreview style={option.style} />
-                      <span class="flex items-start gap-2">
+                      </label>
+                    )}
+                  </For>
+                </fieldset>
+              </Show>
+              <Show when={current() === "colors"}>
+                <ColorSettings
+                  colors={props.colors}
+                  onChange={props.onColors}
+                />
+              </Show>
+              <Show when={current() === "connections"}>
+                <fieldset class="choice-cards">
+                  <legend class="sr-only">Connection style</legend>
+                  <For each={LINK_STYLES}>
+                    {(option) => (
+                      <label class="choice-card">
                         <input
                           type="radio"
                           name="link-style"
                           checked={props.links === option.style}
                           onChange={() => props.onLinks(option.style)}
                         />
-                        <span>
-                          <span class="block font-medium text-stone-800">
-                            {option.label}
-                          </span>
-                          <span class="block text-xs text-stone-500">
-                            {option.description}
-                          </span>
+                        <LinkPreview style={option.style} />
+                        <span class="choice-card-label">
+                          {option.label}
+                          <CheckIcon class="size-4" />
                         </span>
-                      </span>
-                    </label>
-                  )}
-                </For>
-              </fieldset>
-            </Show>
-            <Show when={current() === "backup"}>
-              <p class="mb-4 text-sm leading-6 text-stone-600">
-                Download this map as a file. Import it later, here or in another
-                browser, to continue working.
-              </p>
-              <button
-                type="button"
-                class="map-control outlined"
-                {...press(props.onExport)}
-              >
-                Export backup
-              </button>
-            </Show>
-            <Show when={current() === "shortcuts"}>
-              <ShortcutsSettings
-                wheelMode={props.wheelMode}
-                onWheelMode={props.onWheelMode}
-              />
-            </Show>
-            <Show when={current() === "privacy"}>
-              <p class="mb-6 max-w-2xl text-sm leading-6 text-stone-600">
-                With your permission, we use cookies to learn how Mindgrab is
-                used, such as how many ideas a map has and which features are
-                opened, and link this to your account when you sign in. Your
-                maps, notes, and project names are never sent. If you decline,
-                we only count usage anonymously, without cookies.
-              </p>
-              <fieldset class="max-w-xs">
-                <legend id="analytics-choice" class="mb-2 font-medium">
-                  Usage analytics
-                </legend>
-                <div class="style-segments">
-                  <button
-                    type="button"
-                    class="style-segment"
-                    aria-pressed={consent() === "granted"}
-                    {...press(() => setConsent("granted"))}
-                  >
-                    Accept
-                  </button>
-                  <button
-                    type="button"
-                    class="style-segment"
-                    aria-pressed={consent() === "denied"}
-                    {...press(() => setConsent("denied"))}
-                  >
-                    Decline
-                  </button>
+                      </label>
+                    )}
+                  </For>
+                </fieldset>
+              </Show>
+              <Show when={current() === "shortcuts"}>
+                <ShortcutsSettings
+                  wheelMode={props.wheelMode}
+                  onWheelMode={props.onWheelMode}
+                />
+              </Show>
+              <Show when={current() === "privacy"}>
+                <div class="settings">
+                  <div class="setting">
+                    <div>
+                      <p id="analytics-choice" class="setting-label">
+                        Usage analytics
+                      </p>
+                      <p class="setting-description">
+                        {props.signedIn
+                          ? "Your answer applies to your account, on every device you sign in on."
+                          : "Your answer applies to this browser, and to your account once you sign in."}
+                      </p>
+                    </div>
+                    <fieldset
+                      class="style-segments inline"
+                      aria-labelledby="analytics-choice"
+                    >
+                      <button
+                        type="button"
+                        class="style-segment"
+                        aria-pressed={consent() === "granted"}
+                        {...press(() => setConsent("granted"))}
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        class="style-segment"
+                        aria-pressed={consent() === "denied"}
+                        {...press(() => setConsent("denied"))}
+                      >
+                        Decline
+                      </button>
+                    </fieldset>
+                  </div>
                 </div>
-              </fieldset>
-              <p class="mt-4 max-w-2xl text-sm leading-6 text-stone-500">
-                {props.signedIn
-                  ? "Your answer applies to your account, on every device you sign in on."
-                  : "Your answer applies to this browser, and to your account once you sign in."}
-              </p>
-              <p role="status" class="mt-3 text-sm text-stone-500">
-                {consent() === "granted"
-                  ? "You accepted analytics."
-                  : consent() === "denied"
-                    ? "You declined analytics."
-                    : "You have not chosen yet."}
-              </p>
-            </Show>
+                {/* The pressed segment already shows an answer; only its
+                    absence needs saying in sight. */}
+                <p
+                  role="status"
+                  class="mt-3 text-sm text-stone-500"
+                  classList={{ "sr-only": consent() !== "pending" }}
+                >
+                  {consent() === "granted"
+                    ? "You accepted analytics."
+                    : consent() === "denied"
+                      ? "You declined analytics."
+                      : "You have not chosen yet."}
+                </p>
+              </Show>
+            </div>
           </div>
         </div>
       </div>
@@ -439,11 +482,10 @@ export function PreferencesDialog(props: {
   );
 }
 
-// Which maps the section's settings apply to, and whether this map sets
-// them itself. A map that does can go back to the settings for all maps.
-function ScopeRow(props: {
+// Whether this map sets the section's settings itself, under the section's
+// title. A map that does can go back to the settings for all maps.
+function ScopeNote(props: {
   scope: PreferenceScope;
-  onScope: (scope: PreferenceScope) => void;
   own: PreferenceLevel;
   onReset: (names: PreferenceName[]) => void;
   names: PreferenceName[];
@@ -451,47 +493,33 @@ function ScopeRow(props: {
 }) {
   const own = () => props.names.some((name) => props.own[name] !== undefined);
   return (
-    <div class="preferences-scope">
-      <div class="flex flex-wrap items-center gap-2">
-        <label for="preference-scope" class="text-sm text-stone-600">
-          Applying settings for
-        </label>
-        <select
-          id="preference-scope"
-          class="scope-select"
-          value={props.scope}
-          onChange={(e) =>
-            props.onScope(e.currentTarget.value as PreferenceScope)
-          }
+    <Show
+      when={props.scope === "map"}
+      fallback={<p>For every map without {props.what} of its own.</p>}
+    >
+      <Show
+        when={own()}
+        fallback={
+          <p>
+            This map uses your {props.what} for all maps until you change it
+            here.
+          </p>
+        }
+      >
+        <p>
+          <span aria-hidden="true" class="scope-dot" />
+          This map has its own {props.what}.
+        </p>
+        <button
+          type="button"
+          class="scope-reset"
+          {...press(() => props.onReset(props.names))}
         >
-          <option value="map">This map</option>
-          <option value="global">All maps</option>
-        </select>
-      </div>
-      <Show when={props.scope === "map"}>
-        <div class="mt-2 flex flex-wrap items-center gap-x-2 text-sm text-stone-500">
-          <Show
-            when={own()}
-            fallback={
-              <p>
-                This map uses your {props.what} for all maps until you change it
-                here.
-              </p>
-            }
-          >
-            <p>This map has its own {props.what}.</p>
-            <button
-              type="button"
-              class="scope-reset"
-              {...press(() => props.onReset(props.names))}
-            >
-              <UndoIcon class="size-3.5" />
-              Use the {props.what} for all maps
-            </button>
-          </Show>
-        </div>
+          <UndoIcon class="size-3.5" />
+          Use the {props.what} for all maps
+        </button>
       </Show>
-    </div>
+    </Show>
   );
 }
 
@@ -505,41 +533,21 @@ const SCOPED: Partial<
   connections: { names: ["linkStyle"], what: "connection style" },
 };
 
-const LINK_STYLES: { style: LinkStyle; label: string; description: string }[] =
-  [
-    {
-      style: "rounded",
-      label: "Rounded",
-      description: "Lines share a spine and turn into each child.",
-    },
-    {
-      style: "square",
-      label: "Square",
-      description: "The same tree with sharp corners.",
-    },
-    {
-      style: "freeform",
-      label: "Freeform",
-      description: "A curve from the idea to each child.",
-    },
-  ];
+const SCOPES: { scope: PreferenceScope; label: string }[] = [
+  { scope: "map", label: "This map" },
+  { scope: "global", label: "All maps" },
+];
 
-const THEMES: { theme: Theme; label: string; description: string }[] = [
-  {
-    theme: "light",
-    label: "Light",
-    description: "A light canvas and panels.",
-  },
-  {
-    theme: "dark",
-    label: "Dark",
-    description: "A dark canvas and panels.",
-  },
-  {
-    theme: "system",
-    label: "System",
-    description: "Follows your device.",
-  },
+const LINK_STYLES: { style: LinkStyle; label: string }[] = [
+  { style: "rounded", label: "Rounded" },
+  { style: "square", label: "Square" },
+  { style: "freeform", label: "Freeform" },
+];
+
+const THEMES: { theme: Theme; label: string }[] = [
+  { theme: "light", label: "Light" },
+  { theme: "dark", label: "Dark" },
+  { theme: "system", label: "System" },
 ];
 
 // The app in miniature, wearing a theme: a map on the canvas with its
@@ -596,7 +604,7 @@ function ThemePreview(props: { theme: Theme }) {
     </svg>
   );
   return (
-    <svg viewBox="0 0 136 80" class="theme-preview" aria-hidden="true">
+    <svg viewBox="0 0 136 80" class="choice-card-picture" aria-hidden="true">
       {scene(props.theme === "dark" ? "dark" : "light")}
       <Show when={props.theme === "system"}>{scene("dark", 68)}</Show>
     </svg>
@@ -654,7 +662,7 @@ function LinkPreview(props: { style: LinkStyle }) {
   return (
     <svg
       viewBox="0 0 136 80"
-      class="mb-1 h-20 w-full rounded-md bg-[var(--paper)]"
+      class="choice-card-picture bg-(--paper)"
       aria-hidden="true"
     >
       <For each={children}>

@@ -169,7 +169,7 @@ async function currentId(page: Page) {
 }
 async function openNamed(page: Page, name: string) {
   await page.getByRole("button", { name: "Project menu" }).click();
-  await page.getByRole("menuitem", { name: "Open map…" }).click();
+  await page.getByRole("menuitem", { name: "Open map" }).click();
   await page
     .locator("#saved-projects")
     .getByRole("menuitem")
@@ -415,7 +415,7 @@ test("a share link follows the owner's edits live, read-only, without the delete
   await saved(page);
 
   await page.getByRole("button", { name: "Project menu" }).click();
-  await page.getByRole("menuitem", { name: "Share link…" }).click();
+  await page.getByRole("menuitem", { name: "Share link" }).click();
   await page
     .getByRole("switch", { name: "Anyone with the link can view" })
     .click();

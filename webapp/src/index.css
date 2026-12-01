@@ -382,7 +382,6 @@
 .quick-remove:focus-visible,
 .color-new-idea:focus-visible,
 .choice-card:has(:focus-visible),
-.scope-select:focus-visible,
 .scope-reset:focus-visible,
 .save-state:focus-visible,
 .saving-switch:focus-visible {
@@ -729,6 +728,18 @@ kbd {
   color: var(--ink-4);
   cursor: default;
 }
+/* The same control standing in a row of its own, as wide as its words. */
+.style-segments.inline {
+  display: inline-grid;
+  flex-shrink: 0;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  grid-template-columns: none;
+}
+.style-segments.inline .style-segment {
+  padding: 0 0.75rem;
+  white-space: nowrap;
+}
 /* The map's quick colors, six to a row, then the way to every other color. */
 .style-colors {
   clear: both;
@@ -923,12 +934,6 @@ kbd {
   flex: 1 0 auto;
   flex-direction: column;
 }
-.color-settings-intro {
-  margin-bottom: 1rem;
-  color: var(--ink-2);
-  font-size: 0.875rem;
-  line-height: 1.5rem;
-}
 .color-map {
   /* The colors, the gap and every color beside them; the colors sit in the
      middle unless every color would then run off the edge. */
@@ -956,8 +961,7 @@ kbd {
   min-height: 26rem;
   padding: 2rem 1rem;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 1.125rem;
+  border-radius: 0.75rem;
   container: color-map / inline-size;
 }
 .color-group {
@@ -1330,7 +1334,6 @@ kbd {
   .color-map {
     margin: 0 -1.5rem;
     padding: 1.5rem 1rem;
-    border-width: 1px 0;
     border-radius: 0;
   }
   .color-picker {
@@ -1436,30 +1439,126 @@ kbd {
   height: min(64rem, calc(100dvh - 3rem));
   max-height: none;
 }
-/* Each tab uses the dialog's full width; running text keeps a line length
-   that reads comfortably. */
+/* A dialog with no title bar keeps its close button in the corner. */
+.dialog-close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 1;
+}
+
+/* Preferences. The sections are a well down the side with the chosen one
+   raised out of it, and a section's settings stand on quiet tiles: tint
+   keeps things apart, so nothing is ruled off. On a phone the well lies
+   across the top and its sections scroll sideways. */
+.preferences-side {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  background: var(--well);
+}
+/* Level with the close button, which a phone shows beside it. */
+.preferences-title {
+  padding: 0.75rem 3.75rem 0.5rem 1.25rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 2.25rem;
+}
+.preferences-nav {
+  display: flex;
+  gap: 0.125rem;
+  overflow-x: auto;
+  padding: 0 0.75rem 0.75rem;
+}
+.preferences-nav .menu-item {
+  width: auto;
+  flex-shrink: 0;
+  gap: 0.625rem;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+/* The app's hover fill is the well's own color, so it would not show. */
+.preferences-nav .menu-item:hover:not([aria-current="true"]),
+.preferences-nav .menu-item:focus-visible:not([aria-current="true"]) {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+.preferences-nav .menu-item[aria-current="true"] {
+  background: var(--raised);
+  color: var(--ink);
+  font-weight: 500;
+  box-shadow: var(--shadow-raised);
+}
+/* A section's title, and beside it the maps its settings are for. The title
+   is as tall as that choice, so it stands still between sections that have
+   one and sections that do not. */
+.preferences-head {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 1rem 1.5rem 0;
+}
+.preferences-head h3 {
+  display: flex;
+  align-items: center;
+  min-height: 2.25rem;
+}
+@media (pointer: coarse) {
+  .preferences-head h3 {
+    min-height: 3.125rem;
+  }
+}
+@media (min-width: 640px) {
+  .preferences-side {
+    width: 13rem;
+  }
+  .preferences-title {
+    padding-right: 1.25rem;
+  }
+  .preferences-nav {
+    flex-direction: column;
+    overflow: hidden auto;
+  }
+  .preferences-nav .menu-item {
+    width: 100%;
+  }
+  .preferences-nav .menu-item[data-break] {
+    margin-top: 0.75rem;
+  }
+  /* Level with the close button, and clear of it. */
+  .preferences-head {
+    padding: 0.75rem 3.75rem 0 1.5rem;
+  }
+}
+/* Each section uses the dialog's full width; running text keeps a line
+   length that reads comfortably. */
 .preferences-body p {
   max-width: 42rem;
 }
-/* Which maps Colors and Connections apply to, above their heading. */
-.preferences-scope {
-  margin-bottom: 1.5rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid var(--soft);
-}
-.scope-select {
-  height: 2rem;
-  padding: 0 0.5rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  background: var(--surface);
-  color: var(--ink);
+/* The line under a title: which maps the section is for, and whether this
+   one has its own. */
+.preferences-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.125rem 0.5rem;
+  margin: 0.125rem 0 1.25rem;
+  color: var(--ink-3);
   font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
+  line-height: 1.5rem;
 }
-.scope-select:hover {
-  border-color: var(--line-strong);
+.scope-dot {
+  display: inline-block;
+  width: 0.375rem;
+  height: 0.375rem;
+  margin-right: 0.5rem;
+  border-radius: 999px;
+  background: var(--accent);
+  vertical-align: 0.125rem;
 }
 .scope-reset {
   display: inline-flex;
@@ -1477,11 +1576,39 @@ kbd {
 .scope-reset:active {
   background: var(--pressed);
 }
-.preferences-nav .menu-item {
-  font-size: 0.875rem;
+/* Settings, one to a tile: what it is, and its control at the far end, or
+   under it where the two do not fit side by side. */
+.settings {
+  display: grid;
+  gap: 0.375rem;
 }
-.preferences-nav .menu-item[aria-current="true"] {
-  background: var(--accent-soft);
+.setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.25rem;
+  padding: 0.75rem 0.875rem 0.75rem 1rem;
+  border-radius: 0.75rem;
+  background: var(--subtle);
+}
+.setting > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.setting-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+}
+.setting-description {
+  margin-top: 0.0625rem;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
 }
 .dialog-center[open] {
   display: flex;
@@ -1519,44 +1646,77 @@ kbd {
     opacity: 0;
   }
 }
+/* A choice with a picture, such as a theme. The chosen one wears the accent
+   and a tick; its radio lies over the whole card, unseen, so the card is
+   what is pressed and what the keyboard moves between. */
+.choice-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+  min-width: 0;
+  /* Past this the pictures outgrow what they show. */
+  max-width: 48rem;
+}
 .choice-card {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.6rem;
-  border: 1px solid var(--line);
+  position: relative;
+  display: block;
   border-radius: 0.75rem;
-  padding: 0.7rem 0.8rem;
+  padding: 0.375rem 0.375rem 0.5rem;
+  background: var(--subtle);
   font-size: 0.8125rem;
-  cursor: pointer;
   transition: background-color 80ms ease;
 }
 .choice-card:hover {
-  background: var(--subtle);
+  background: var(--hover);
 }
 .choice-card:active {
   background: var(--pressed);
 }
 .choice-card:has(input:checked) {
-  border-color: var(--accent);
   background: var(--accent-soft);
+  box-shadow: 0 0 0 1.5px var(--accent);
 }
 .choice-card input {
-  margin-top: 0.2rem;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  appearance: none;
+  opacity: 0;
+  cursor: pointer;
 }
 /* The card carries the ring. */
 .choice-card input:focus-visible {
   outline: none;
 }
-/* The app in miniature, for choosing a theme. Each half wears the theme it
-   shows, so these are that theme's own tokens. */
-.theme-preview {
+.choice-card-picture {
   display: block;
   width: 100%;
   aspect-ratio: 136 / 80;
-  margin-bottom: 0.25rem;
-  border-radius: 0.375rem;
-  box-shadow: 0 0 0 1px var(--line);
+  border-radius: 0.4375rem;
 }
+.choice-card-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  margin-top: 0.4375rem;
+  padding: 0 0.25rem;
+  color: var(--ink);
+  font-weight: 500;
+  line-height: 1.125rem;
+}
+.choice-card-label svg {
+  flex-shrink: 0;
+  color: var(--accent-deep);
+  visibility: hidden;
+}
+.choice-card:has(input:checked) .choice-card-label svg {
+  visibility: visible;
+}
+/* The app in miniature, for choosing a theme. Each half wears the theme it
+   shows, so these are that theme's own tokens. */
 .theme-preview-paper {
   fill: var(--paper);
 }
@@ -1683,48 +1843,39 @@ kbd {
 }
 .saving-switch {
   position: relative;
-  display: inline-flex;
-  align-items: center;
   flex-shrink: 0;
-  width: 3.75rem;
-  height: 2rem;
-  padding: 0 0.3rem;
+  width: 2.5rem;
+  height: 1.5rem;
   border-radius: 999px;
   background: var(--line-strong);
-  color: var(--ink-2);
-  font-size: 0.625rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
   cursor: pointer;
   transition: background-color 80ms ease;
 }
 .saving-switch::before {
   content: "";
   position: absolute;
-  top: 0.25rem;
-  left: 0.25rem;
-  width: 1.5rem;
-  height: 1.5rem;
+  top: 0.1875rem;
+  left: 0.1875rem;
+  width: 1.125rem;
+  height: 1.125rem;
   border-radius: 999px;
   background: light-dark(#ffffff, #f4f5f7);
   box-shadow: 0 1px 3px light-dark(rgb(27 31 38 / 0.3), rgb(0 0 0 / 0.5));
   transition: transform 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.saving-switch span {
-  width: 100%;
-  padding-left: 1.65rem;
-  text-align: center;
-}
 .saving-switch[aria-checked="true"] {
   background: var(--accent);
-  color: var(--on-accent);
 }
 .saving-switch[aria-checked="true"]::before {
-  transform: translateX(1.75rem);
+  transform: translateX(1rem);
 }
-.saving-switch[aria-checked="true"] span {
-  padding-left: 0;
-  padding-right: 1.65rem;
+/* A finger needs more than the switch shows. */
+@media (pointer: coarse) {
+  .saving-switch::after {
+    content: "";
+    position: absolute;
+    inset: -0.625rem;
+  }
 }
 /* aria-disabled, not disabled: a switch that turns itself off while it works
    keeps the keyboard focus. */

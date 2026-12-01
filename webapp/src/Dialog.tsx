@@ -26,6 +26,9 @@ export function Dialog(props: {
   size?: "small" | "large";
   // Replaces the visible title, which then only names the dialog.
   heading?: JSX.Element;
+  // No title bar: the content brings its own heading, the title only names
+  // the dialog, and the close button floats in its top right corner.
+  bare?: boolean;
   children: JSX.Element;
 }) {
   let dialog!: HTMLDialogElement;
@@ -53,13 +56,28 @@ export function Dialog(props: {
     else moved.disconnect();
   });
   onCleanup(() => moved.disconnect());
+  const close = (floating?: boolean) => (
+    <button
+      type="button"
+      class="icon-button"
+      classList={{ "dialog-close": floating }}
+      // A panel opens with its heading input first; focusing that would
+      // raise the phone keyboard.
+      autofocus={props.variant === "panel"}
+      aria-label={props.closeLabel}
+      title={`${props.closeLabel} (Esc)`}
+      {...press(props.onClose)}
+    >
+      <CloseIcon />
+    </button>
+  );
   return (
     <dialog
       ref={dialog}
       class={`dialog-${props.variant}`}
       data-size={props.size}
-      aria-labelledby={props.heading ? undefined : titleId}
-      aria-label={props.heading ? props.title : undefined}
+      aria-labelledby={props.heading || props.bare ? undefined : titleId}
+      aria-label={props.heading || props.bare ? props.title : undefined}
       data-no-pan
       // A close is reported a moment after it happens; by then the dialog
       // may have been opened again, and that close is no longer news.
@@ -69,39 +87,31 @@ export function Dialog(props: {
       onCancel={props.onClose}
       {...backdropDismiss(() => props.onClose())}
     >
-      <header
-        class={`flex items-center justify-between gap-4 border-b border-stone-100 ${
-          {
-            center: "px-6 py-4",
-            // Bleeds through the drawer's padding so the divider spans it.
-            side: "-mx-7 -mt-7 px-7 py-4",
-            panel: "gap-1! border-b-0!",
-          }[props.variant]
-        }`}
-      >
-        <Show
-          when={props.heading}
-          fallback={
-            <h2 id={titleId} class="font-display text-xl font-semibold">
-              {props.title}
-            </h2>
-          }
+      {/* Floating, it still comes ahead of the content: opening focuses it. */}
+      <Show when={!props.bare} fallback={close(true)}>
+        <header
+          class={`flex items-center justify-between gap-4 border-b border-stone-100 ${
+            {
+              center: "px-6 py-4",
+              // Bleeds through the drawer's padding so the divider spans it.
+              side: "-mx-7 -mt-7 px-7 py-4",
+              panel: "gap-1! border-b-0!",
+            }[props.variant]
+          }`}
         >
-          {props.heading}
-        </Show>
-        <button
-          type="button"
-          class="icon-button"
-          // A panel opens with its heading input first; focusing that would
-          // raise the phone keyboard.
-          autofocus={props.variant === "panel"}
-          aria-label={props.closeLabel}
-          title={`${props.closeLabel} (Esc)`}
-          {...press(props.onClose)}
-        >
-          <CloseIcon />
-        </button>
-      </header>
+          <Show
+            when={props.heading}
+            fallback={
+              <h2 id={titleId} class="font-display text-xl font-semibold">
+                {props.title}
+              </h2>
+            }
+          >
+            {props.heading}
+          </Show>
+          {close()}
+        </header>
+      </Show>
       {props.children}
     </dialog>
   );
