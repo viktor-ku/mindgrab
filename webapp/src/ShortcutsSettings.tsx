@@ -1,4 +1,5 @@
 import { For } from "solid-js";
+import { press } from "./press";
 
 const APPLE =
   typeof navigator !== "undefined" &&
@@ -69,18 +70,47 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
   },
 ];
 
-// The Shortcuts preferences section: the keys there are, and what a scroll
-// wheel does on the canvas. The keys cannot be changed yet.
+// The Shortcuts preferences section: what a scroll wheel does on the canvas,
+// the one thing here that can be set, then the keys there are. The keys
+// cannot be changed yet.
 export function ShortcutsSettings(props: {
   wheelMode: "pan" | "zoom";
   onWheelMode: (mode: "pan" | "zoom") => void;
 }) {
   return (
     <>
-      <p class="mb-6 max-w-2xl text-sm leading-6 text-stone-600">
-        Press ? with nothing selected to open this list from the map. The keys
-        cannot be changed yet.
-      </p>
+      <div class="settings mb-6">
+        <div class="setting">
+          <div>
+            <p id="wheel-mode" class="setting-label">
+              Scrolling on the canvas
+            </p>
+            <p class="setting-description">
+              {props.wheelMode === "pan"
+                ? `Best for trackpads. Pinch or hold ${MOD_LABEL.replace("+", "")} to zoom.`
+                : "Best for mouse wheels. Drag the background to move."}
+            </p>
+          </div>
+          <fieldset class="style-segments inline" aria-labelledby="wheel-mode">
+            <button
+              type="button"
+              class="style-segment"
+              aria-pressed={props.wheelMode === "pan"}
+              {...press(() => props.onWheelMode("pan"))}
+            >
+              Moves the map
+            </button>
+            <button
+              type="button"
+              class="style-segment"
+              aria-pressed={props.wheelMode === "zoom"}
+              {...press(() => props.onWheelMode("zoom"))}
+            >
+              Zooms
+            </button>
+          </fieldset>
+        </div>
+      </div>
       <div class="grid gap-x-8 gap-y-6 lg:grid-cols-2">
         <For each={GROUPS}>
           {(group) => (
@@ -93,8 +123,11 @@ export function ShortcutsSettings(props: {
                   {([keys, action]) => (
                     <div class="flex items-baseline justify-between gap-4">
                       <dt class="text-stone-600">{action}</dt>
-                      <dd class="shrink-0">
-                        <kbd>{keys}</kbd>
+                      {/* Each way to do it on a key of its own. */}
+                      <dd class="flex shrink-0 gap-1">
+                        <For each={keys.split(" · ")}>
+                          {(key) => <kbd>{key}</kbd>}
+                        </For>
                       </dd>
                     </div>
                   )}
@@ -103,47 +136,6 @@ export function ShortcutsSettings(props: {
             </section>
           )}
         </For>
-        <section class="lg:col-span-2">
-          <h4 class="mb-2.5 text-sm font-semibold text-stone-900">
-            Scrolling on the canvas
-          </h4>
-          <fieldset class="grid gap-2 sm:grid-cols-2">
-            <legend class="sr-only">What scrolling does</legend>
-            <label class="choice-card">
-              <input
-                type="radio"
-                name="wheel-mode"
-                checked={props.wheelMode === "pan"}
-                onChange={() => props.onWheelMode("pan")}
-              />
-              <span>
-                <span class="block font-medium text-stone-800">
-                  Scroll moves the map
-                </span>
-                <span class="block text-xs text-stone-500">
-                  Best for trackpads. Pinch or hold {MOD_LABEL.replace("+", "")}{" "}
-                  to zoom.
-                </span>
-              </span>
-            </label>
-            <label class="choice-card">
-              <input
-                type="radio"
-                name="wheel-mode"
-                checked={props.wheelMode === "zoom"}
-                onChange={() => props.onWheelMode("zoom")}
-              />
-              <span>
-                <span class="block font-medium text-stone-800">
-                  Scroll zooms
-                </span>
-                <span class="block text-xs text-stone-500">
-                  Best for mouse wheels. Drag the background to move.
-                </span>
-              </span>
-            </label>
-          </fieldset>
-        </section>
       </div>
     </>
   );

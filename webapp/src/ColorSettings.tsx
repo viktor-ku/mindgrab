@@ -6,7 +6,7 @@ import type { NodeColor } from "./node-colors";
 import { colorLabel, lineLook, nodeLook } from "./node-colors";
 import { press } from "./press";
 import { DEFAULT_COLOR_PREFERENCES } from "./preferences";
-import type { ColorPreferences, PreferenceScope } from "./preferences";
+import type { ColorPreferences } from "./preferences";
 import { transientLayer } from "./transient-layer";
 
 const moved = (list: readonly NodeColor[], from: number, to: number) => {
@@ -39,8 +39,6 @@ function Chip(props: { color: NodeColor; class: string }) {
 export function ColorSettings(props: {
   colors: ColorPreferences;
   onChange: (value: ColorPreferences) => void;
-  // This map's colors, or those of every map without its own.
-  scope: PreferenceScope;
 }) {
   // Which choice every color is open for.
   const [picking, setPicking] = createSignal<"quick" | "new">();
@@ -187,11 +185,6 @@ export function ColorSettings(props: {
 
   return (
     <div class="color-settings">
-      <p class="color-settings-intro">
-        {props.scope === "map"
-          ? "What this map's style panel offers."
-          : "What the style panel offers in every map without colors of its own."}
-      </p>
       <div ref={map} class="color-map">
         <div class="color-group">
           <section

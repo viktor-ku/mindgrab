@@ -7,7 +7,6 @@ export const PREFERENCE_TABS = [
   "appearance",
   "colors",
   "connections",
-  "backup",
   "shortcuts",
   "privacy",
 ] as const;

@@ -685,7 +685,7 @@ async function typingAcrossCompletion() {
   backend.registerGate = deferred();
   await login();
   await untilRegistrationRequested();
-  await projectMenu("Open map…");
+  await projectMenu("Open map");
   await page.getByRole("menuitem", { name: /Waiting map/ }).click();
   await eventually(async () => (await call("id")) === waiting, "Load to open");
   await page.locator("[data-node-id]").first().dblclick();
@@ -718,6 +718,10 @@ test("text typed right before a reload reaches the account copy after it", async
   expect(entry?.claim?.stale).toBeUndefined();
 });
 
+// Which maps the open preferences section is for.
+const appliesTo = (name: "This map" | "All maps") =>
+  page.getByRole("group", { name: "Applies to" }).getByRole("button", { name });
+
 async function connectionStyle(name: string) {
   await page.getByRole("radio", { name: new RegExp(`^${name}`) }).check();
 }
@@ -726,14 +730,14 @@ const cloudPreferences = () => [...backend.preferencesOf(A.id).values()];
 test("a map's own connection style follows it into the account, beside the account's style for all maps", async () => {
   await rename("Styled map");
   const id = await call("id");
-  await projectMenu("Preferences…");
+  await projectMenu("Preferences");
   await page
     .getByRole("navigation", { name: "Preference sections" })
     .getByRole("button", { name: "Connections" })
     .click();
   await expect(
-    page.getByLabel("Applying settings for").inputValue(),
-  ).resolves.toBe("map");
+    appliesTo("This map").getAttribute("aria-pressed"),
+  ).resolves.toBe("true");
   await page.getByText("This map uses your connection style").waitFor();
   await connectionStyle("Square");
   await page.getByText("This map has its own connection style.").waitFor();
@@ -755,7 +759,7 @@ test("a map's own connection style follows it into the account, beside the accou
     "the map's connection style to reach the cloud",
   );
 
-  await projectMenu("Preferences…");
+  await projectMenu("Preferences");
   await page
     .getByRole("navigation", { name: "Preference sections" })
     .getByRole("button", { name: "Connections" })
@@ -765,9 +769,9 @@ test("a map's own connection style follows it into the account, beside the accou
     true,
   );
   // All maps get freeform lines; this one keeps its own until it lets go.
-  await page.getByLabel("Applying settings for").selectOption("global");
+  await appliesTo("All maps").click();
   await connectionStyle("Freeform");
-  await page.getByLabel("Applying settings for").selectOption("map");
+  await appliesTo("This map").click();
   expect(await page.getByRole("radio", { name: /^Square/ }).isChecked()).toBe(
     true,
   );
@@ -795,7 +799,7 @@ test("a map's own connection style follows it into the account, beside the accou
 });
 
 async function openPreferences(section: string) {
-  await projectMenu("Preferences…");
+  await projectMenu("Preferences");
   await page
     .getByRole("navigation", { name: "Preference sections" })
     .getByRole("button", { name: section })
@@ -811,7 +815,7 @@ test("cloud saving off for all maps applies to a map without its own, until the 
   expect(backend.projects.has(id)).toBe(true);
 
   await openPreferences("Saving");
-  await page.getByLabel("Applying settings for").selectOption("global");
+  await appliesTo("All maps").click();
   await page.getByRole("switch", { name: "Save in Mindgrab Cloud" }).click();
   // The open map follows: its cloud copy goes, and it stays in this browser.
   await page
@@ -825,7 +829,7 @@ test("cloud saving off for all maps applies to a map without its own, until the 
     { scope: "global", projectId: null, name: "saveInCloud", value: false },
   ]);
 
-  await page.getByLabel("Applying settings for").selectOption("map");
+  await appliesTo("This map").click();
   await page.getByText("This map uses your saving for all maps").waitFor();
   expect(
     await page

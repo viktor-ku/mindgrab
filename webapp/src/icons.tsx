@@ -247,3 +247,52 @@ export const QuoteIcon = (props: IconProps) => (
     <path d="M4.5 4.5v11M8.5 6.5h8M8.5 10h8M8.5 13.5h5" />
   </Icon>
 );
+
+export const CheckIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="m4.5 10.5 3.5 3.5 7.5-8.5" />
+  </Icon>
+);
+
+// The sections of the preferences.
+export const CloudIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M6 15.5h8.25a3.25 3.25 0 0 0 .6-6.44 5 5 0 0 0-9.6 1.1A2.7 2.7 0 0 0 6 15.5Z" />
+  </Icon>
+);
+
+export const DropletIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M10 2.75c2.75 3.25 4.5 5.5 4.5 7.9a4.5 4.5 0 1 1-9 0c0-2.4 1.75-4.65 4.5-7.9Z" />
+  </Icon>
+);
+
+export const BranchIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M3 10h5M8 10V7q0-2 2-2h7M8 10h9M8 10v3q0 2 2 2h7" />
+  </Icon>
+);
+
+export const ContrastIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <circle cx="10" cy="10" r="6.75" />
+    <path
+      d="M10 3.25a6.75 6.75 0 0 1 0 13.5Z"
+      fill="currentColor"
+      stroke="none"
+    />
+  </Icon>
+);
+
+export const KeyboardIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <rect x="2.25" y="5.25" width="15.5" height="9.5" rx="2" />
+    <path d="M5.75 8.5h.01M10 8.5h.01M14.25 8.5h.01M7 11.75h6" />
+  </Icon>
+);
+
+export const ShieldIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M10 2.75 4.5 5v4.5c0 3.6 2.3 6.5 5.5 7.75 3.2-1.25 5.5-4.15 5.5-7.75V5L10 2.75Z" />
+  </Icon>
+);
