@@ -48,11 +48,12 @@ How a map looks and where it is saved are not part of its document.
 colors the style panel offers, in order), `newIdeaColor` (the color new ideas
 start with), `linkStyle` (how lines run to children: `freeform` curves, or a tree
 with `rounded` or `square` corners), `saveLocally` and `saveInCloud` (whether the
-browser and the account keep a copy) and `analyticsConsent` (`granted` or
-`denied`). Colors are white (`slate`) or shades, and quick colors appear once
+browser and the account keep a copy), `analyticsConsent` (`granted` or
+`denied`) and `theme` (`light`, `dark`, or `system` to follow the device).
+Colors are the default card (`slate`) or shades, and quick colors appear once
 each. A `PreferenceRow` sets one for all of an account's maps (`global`) or for
-one map (`map`, with its project id); a map's own value wins. Consent is only
-ever global. The backend stores them in Postgres, and the webapp keeps them in
+one map (`map`, with its project id); a map's own value wins. Consent and the
+theme are only ever global. The backend stores them in Postgres, and the webapp keeps them in
 the browser too.
 
 Older maps kept colors, a connection style and where they were saved in the

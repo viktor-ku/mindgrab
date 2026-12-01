@@ -1222,6 +1222,7 @@ async fn preferences_belong_to_their_account_and_reach_shared_maps() {
                 {"scope":"global","projectId":null,"name":"quickColors","value":["slate","sky-400"]},
                 {"scope":"map","projectId":id,"name":"linkStyle","value":"freeform"},
                 {"scope":"map","projectId":local,"name":"newIdeaColor","value":"lime-200"},
+                {"scope":"global","projectId":null,"name":"theme","value":"dark"},
             ]}),
         )
         .await;
@@ -1233,6 +1234,7 @@ async fn preferences_belong_to_their_account_and_reach_shared_maps() {
             {"scope":"global","projectId":null,"name":"quickColors","value":["slate","sky-400"]},
             {"scope":"map","projectId":id.to_string(),"name":"linkStyle","value":"freeform"},
             {"scope":"map","projectId":local.to_string(),"name":"newIdeaColor","value":"lime-200"},
+            {"scope":"global","projectId":null,"name":"theme","value":"dark"},
         ])
     );
     // Setting again replaces the value; clearing removes the row.
@@ -1250,7 +1252,7 @@ async fn preferences_belong_to_their_account_and_reach_shared_maps() {
         200
     );
     let listed = preferences(&f, &alice).await;
-    assert_eq!(listed.as_array().unwrap().len(), 3);
+    assert_eq!(listed.as_array().unwrap().len(), 4);
     assert_eq!(listed[0]["value"], "rounded");
     // Another account sees none of them.
     assert_eq!(preferences(&f, &bob).await, json!([]));
@@ -1262,6 +1264,9 @@ async fn preferences_belong_to_their_account_and_reach_shared_maps() {
         json!({"scope":"global","projectId":null,"name":"quickColors","value":["slate","slate"]}),
         json!({"scope":"global","projectId":null,"name":"newIdeaColor","value":"teal"}),
         json!({"scope":"global","projectId":null,"name":"fontSize","value":12}),
+        json!({"scope":"global","projectId":null,"name":"theme","value":"sepia"}),
+        // The theme is the person's, never one map's.
+        json!({"scope":"map","projectId":id,"name":"theme","value":"light"}),
         json!({"scope":"folder","projectId":null,"name":"linkStyle","value":"square"}),
         json!({"scope":"global","projectId":id,"name":"linkStyle","value":"square"}),
         json!({"scope":"map","projectId":null,"name":"linkStyle","value":"square"}),

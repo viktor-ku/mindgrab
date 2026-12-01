@@ -1,5 +1,5 @@
 //! How a person wants Mindgrab to work: how their maps look, where they are
-//! saved, and whether usage is counted. Preferences belong to an account, not
+//! saved, the theme the app wears, and whether usage is counted. Preferences belong to an account, not
 //! to a map's document: each one is set for all of the account's maps or for
 //! one map, and a map's own value wins over the one for all maps.
 
@@ -28,22 +28,24 @@ pub enum PreferenceName {
     SaveLocally,
     SaveInCloud,
     AnalyticsConsent,
+    Theme,
 }
 
 impl PreferenceName {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::QuickColors,
         Self::NewIdeaColor,
         Self::LinkStyle,
         Self::SaveLocally,
         Self::SaveInCloud,
         Self::AnalyticsConsent,
+        Self::Theme,
     ];
 
-    /// Whether a map can set it for itself. Consent to analytics is the
-    /// person's, never one map's.
+    /// Whether a map can set it for itself. Consent to analytics and the
+    /// app's theme are the person's, never one map's.
     pub fn per_map(self) -> bool {
-        self != Self::AnalyticsConsent
+        !matches!(self, Self::AnalyticsConsent | Self::Theme)
     }
 }
 
@@ -54,6 +56,16 @@ impl PreferenceName {
 pub enum AnalyticsConsent {
     Granted,
     Denied,
+}
+
+/// Whether the app is light or dark, or follows the device it runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    Light,
+    Dark,
+    System,
 }
 
 /// A preference and its value, typed by its name.
@@ -73,6 +85,8 @@ pub enum Preference {
     SaveInCloud(bool),
     /// Whether usage may be counted with cookies.
     AnalyticsConsent(AnalyticsConsent),
+    /// The theme the app wears on every map.
+    Theme(Theme),
 }
 
 impl Preference {
@@ -84,6 +98,7 @@ impl Preference {
             Self::SaveLocally(_) => PreferenceName::SaveLocally,
             Self::SaveInCloud(_) => PreferenceName::SaveInCloud,
             Self::AnalyticsConsent(_) => PreferenceName::AnalyticsConsent,
+            Self::Theme(_) => PreferenceName::Theme,
         }
     }
 
@@ -100,7 +115,8 @@ impl Preference {
             Self::LinkStyle(_)
             | Self::SaveLocally(_)
             | Self::SaveInCloud(_)
-            | Self::AnalyticsConsent(_) => true,
+            | Self::AnalyticsConsent(_)
+            | Self::Theme(_) => true,
         };
         if valid {
             Ok(())

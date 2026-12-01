@@ -74,7 +74,7 @@ UPDATE mindgrab_loro.projects SET snapshot_bytes=COALESCE(octet_length(snapshot)
 -- bytes they store.
 CREATE INDEX IF NOT EXISTS projects_usage ON mindgrab_loro.projects(owner_id) INCLUDE (deleted, snapshot_bytes);
 -- How each account wants Mindgrab to work: how its maps look, where they are
--- saved, and its answer about analytics. A preference is set for all of the
+-- saved, its theme, and its answer about analytics. A preference is set for all of the
 -- account's maps (global) or for one map, whose own value wins. Scopes and
 -- names are plain text: Rust knows every one, checks each value against its
 -- name and the scopes it allows before it is stored, and skips a row it

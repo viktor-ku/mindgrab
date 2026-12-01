@@ -307,7 +307,7 @@ export function ExportImageDialog(props: {
           </fieldset>
         </div>
         <Show when={error()}>
-          <p role="alert" class="text-sm text-red-700">
+          <p role="alert" class="text-sm text-bad">
             {error()}
           </p>
         </Show>

@@ -89,6 +89,8 @@ import type {
   SavingPreferences,
 } from "./preferences";
 import { bindTextarea, composing } from "./text-binding";
+import { applyTheme, seedTheme, theme } from "./theme";
+import type { Theme } from "./theme";
 import {
   ProjectRepository,
   accountNamespace,
@@ -515,7 +517,7 @@ export function Node(props: {
           <button
             type="button"
             tabIndex={props.readOnly ? undefined : -1}
-            class="rounded-md border border-current/15 bg-white/60 px-1.5 text-[10px] leading-4 font-semibold whitespace-nowrap cursor-pointer hover:bg-white/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
+            class="rounded-md border border-current/15 bg-current/8 px-1.5 text-[10px] leading-4 font-semibold whitespace-nowrap cursor-pointer hover:bg-current/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
             aria-label={`Expand ${props.descendants} ${props.descendants === 1 ? "idea" : "ideas"}`}
             title={
               props.readOnly
@@ -567,6 +569,8 @@ interface ContextMenuState {
   rootPosition?: NodePosition;
   // Opens upward from (x, y), for menus anchored to the bottom toolbar.
   above?: boolean;
+  // Opened from the keyboard, so its first item takes the focus and shows it.
+  keyboard?: boolean;
 }
 
 // The editor is the "/" route; its search carries what is open over the map.
@@ -1550,23 +1554,36 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         previous ?? NO_PREFERENCES,
     };
   });
+  // The person's own preferences for all maps, such as the theme, belong to
+  // the workspace: the signed-in account's, even while a map made before
+  // sign-in is open.
+  const ownQuery = createQuery(() => {
+    const owner = workspace();
+    return {
+      queryKey: [...preferencesKey(owner), null],
+      queryFn: () => owner.preferences.levels(),
+      placeholderData: (previous?: PreferenceLevels) =>
+        previous ?? NO_PREFERENCES,
+    };
+  });
   // Changes from other tabs, and from the cloud, come through the repository.
   createEffect(() => {
-    const owner = activeOwner();
-    onCleanup(
-      owner.onPreferenceChange(
-        () =>
-          void queryClient.invalidateQueries({
-            queryKey: preferencesKey(owner),
-          }),
-      ),
-    );
+    for (const owner of new Set([activeOwner(), workspace()]))
+      onCleanup(
+        owner.onPreferenceChange(
+          () =>
+            void queryClient.invalidateQueries({
+              queryKey: preferencesKey(owner),
+            }),
+        ),
+      );
   });
   const preferenceLevels = () => preferenceQuery.data ?? NO_PREFERENCES;
   const preferences = createMemo(() => resolvePreferences(preferenceLevels()));
   const saving = () => savingOf(preferences());
   // The signed-in account's own repository sends what changed here and takes
-  // what changed elsewhere; again on focus and when back online.
+  // what changed elsewhere; again on focus and when back online. It is the
+  // workspace, whichever map is open.
   const syncedAccount = (owner: ProjectRepository) => {
     const state = account();
     const userId =
@@ -1577,10 +1594,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       : undefined;
   };
   createQuery(() => {
-    const owner = activeOwner();
+    const owner = workspace();
     const userId = syncedAccount(owner);
     return {
-      queryKey: [...preferencesSyncKey(owner), userId ?? null],
+      // Again when the open map moves into the account, bringing its own.
+      queryKey: [
+        ...preferencesSyncKey(owner),
+        userId ?? null,
+        activeOwner().names.catalog,
+      ],
       queryFn: async ({ signal }: { signal: AbortSignal }) => {
         if (userId === undefined) return false;
         await syncAccountPreferences(
@@ -1588,6 +1610,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           new LoroApi(undefined, undefined, userId, queryClient),
           signal,
           analyticsEnabled ? untrack(consent) : "pending",
+          untrack(seedTheme),
         );
         return true;
       },
@@ -1609,7 +1632,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Shows changes at once, before they are stored.
   async function showPreferenceChanges(
     owner: ProjectRepository,
-    projectId: string,
+    projectId: string | null,
     changes: PreferenceChanges,
   ) {
     const queryKey = [...preferencesKey(owner), projectId];
@@ -1626,7 +1649,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       changes,
     }: {
       owner: ProjectRepository;
-      projectId: string;
+      projectId: string | null;
       changes: PreferenceChanges;
     }) => owner.preferences.change(changes),
     onMutate: ({ owner, projectId, changes }) =>
@@ -1698,6 +1721,34 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       { defer: true },
     ),
   );
+  // The theme is the person's, on every map: one chosen on another device, or
+  // by another tab, is worn here. Where none is chosen the browser keeps the
+  // theme it has, and a signed-in account takes that one on its next sync if
+  // it was chosen here signed out (see seedTheme).
+  // While a choice made here is still being stored, what is read back may be
+  // the one before it, and is not worn.
+  // An account's workspace keeps its theme even while its session has
+  // lapsed; only the anonymous one's is this browser's own.
+  const themeFrom = () =>
+    workspace().scope.namespace === ANONYMOUS_NAMESPACE ? "here" : "account";
+  createEffect(() => {
+    if (ownQuery.isPlaceholderData || preferenceMutation.isPending) return;
+    const chosen = ownQuery.data?.global.theme;
+    const from = themeFrom();
+    // An account's theme already worn here becomes the account's too.
+    const adopt = from === "account" && untrack(seedTheme) !== "system";
+    if (chosen && (chosen !== untrack(theme) || adopt))
+      applyTheme(chosen, from);
+  });
+  function chooseTheme(chosen: Theme) {
+    const owner = workspace();
+    applyTheme(chosen, themeFrom());
+    preferenceMutation.mutate({
+      owner,
+      projectId: null,
+      changes: { set: [preferenceRow("global", null, "theme", chosen)] },
+    });
+  }
   // Which maps the preferences dialog's Saving, Colors and Connections edit,
   // and the values it shows for them.
   const [preferenceScope, setPreferenceScope] =
@@ -3948,8 +3999,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     finishWriting();
     // The keyboard menu key has no pointer; it opens the selected idea's menu
     // beside the idea instead of clearing the selection.
-    const fromKeyboard =
-      !nodeElement && selectedId() && performance.now() - contextKeyAt < 500;
+    const keyboard = performance.now() - contextKeyAt < 500;
+    const fromKeyboard = !nodeElement && selectedId() && keyboard;
     const nodeId = fromKeyboard ? selectedId() : nodeElement?.dataset.nodeId;
     setSelectedId(nodeId);
     const anchor = fromKeyboard
@@ -3983,6 +4034,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       y: Math.max(8, Math.min(clientY, window.innerHeight - menuHeight - 8)),
       nodeId,
       rootPosition,
+      keyboard,
     });
   }
 
@@ -4981,7 +5033,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   });
 
   createEffect(() => {
-    if (!contextMenu()) return;
+    const menu = contextMenu();
+    if (!menu) return;
     queueMicrotask(() => {
       const element = contextMenuElement;
       if (!element) return;
@@ -4998,7 +5051,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               y: Math.max(menu.above ? bounds.height + 8 : 8, menu.y + shiftY),
             },
         );
-      element.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+      // A menu the pointer opened takes the focus itself: the arrow keys
+      // start from there, and no ring marks an item nobody pointed at.
+      const first = menu.keyboard
+        ? element.querySelector<HTMLButtonElement>('[role="menuitem"]')
+        : undefined;
+      (first ?? element).focus();
     });
   });
 
@@ -5190,6 +5248,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         signedIn={account().status === "authenticated"}
         onExport={exportCurrentProject}
         onSignIn={signInFrom(setShowPreferences)}
+        theme={theme()}
+        onTheme={chooseTheme}
         wheelMode={wheelMode()}
         onWheelMode={setWheelMode}
       />
@@ -5451,7 +5511,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             }}
           >
             <Show when={memoryOnly()}>
-              <p role="status" class="text-amber-800">
+              <p role="status" class="text-warn">
                 In memory only · Export before closing this tab.
               </p>
             </Show>
@@ -5938,7 +5998,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             data-no-pan
             data-toolbar
             aria-label="Selected idea"
-            class="map-toolbar pointer-events-auto relative flex items-center gap-0.5 cursor-default"
+            class="map-toolbar glass-host pointer-events-auto relative flex items-center gap-0.5 cursor-default"
           >
             <Show when={isPhone() && colorOpen()}>
               {stylePanel({
@@ -6075,6 +6135,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                     y: bounds.top - 8,
                     nodeId: id,
                     above: true,
+                    // A click no pointer made comes from Enter or Space.
+                    keyboard: e.detail === 0,
                   });
                 })}
               >
@@ -6167,7 +6229,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         </Show>
       </div>
       <Show when={showImage()}>
-        <div class="map-image-stage" aria-hidden="true" inert>
+        <div
+          class="map-image-stage"
+          data-theme="light"
+          aria-hidden="true"
+          inert
+        >
           <div
             ref={(el) => {
               setImageScene(el);
@@ -6452,7 +6519,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                     <button
                       type="button"
                       role="menuitem"
-                      class="menu-item text-rose-700!"
+                      class="menu-item text-bad!"
                       {...press(() => {
                         // From the toolbar's More actions a run of siblings
                         // is still selected; Delete takes all of it.

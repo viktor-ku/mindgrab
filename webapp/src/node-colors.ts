@@ -13,17 +13,19 @@ export type NodeColor = Color;
 
 // The named colors keep their recipe: a light fill so text stays readable, the
 // strong fill on a central idea so each map has a clear center, and links in
-// the child's tint so a branch reads as one thing. Slate is the white card new
-// ideas start with.
+// the child's tint so a branch reads as one thing. Slate is the card new ideas
+// start with, and the one color that follows the theme: white in the light
+// theme and graphite in the dark one, with a central idea in the opposite tone
+// (see index.css). Every other color draws as picked in both.
 const NAMED: Record<
   NamedColor,
   { label: string; node: string; line: string; root: string }
 > = {
   slate: {
-    label: "White",
-    node: "bg-white text-slate-900 border-slate-200",
-    line: "stroke-slate-300",
-    root: "bg-slate-800 text-white border-slate-900",
+    label: "Default",
+    node: "idea-default",
+    line: "link-default",
+    root: "idea-default-root",
   },
   blue: {
     label: "Blue",
@@ -93,8 +95,8 @@ export function isNodeColor(value: unknown): value is NodeColor {
   );
 }
 
-// What a person can choose for an idea, a quick color or new ideas: the white
-// card or a Tailwind shade. The other named colors stay only where they are.
+// What a person can choose for an idea, a quick color or new ideas: the
+// default card or a Tailwind shade. The other named colors stay only where they are.
 export const isPickable = (color: NodeColor) =>
   color === "slate" || parseShade(color) !== undefined;
 
@@ -103,15 +105,13 @@ export const shadeValue = (family: ColorFamily, shade: ColorShade) =>
 
 const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
 
-// A color's name. The white card is dark on a central idea, so there it goes
-// by what it is on both: the default.
-export function colorLabel(color: NodeColor, root = false) {
+// A color's name. The card ideas start with has no one color: it changes
+// with the theme and on a central idea, so it goes by what it is, the default.
+export function colorLabel(color: NodeColor) {
   const shade = parseShade(color);
   return shade
     ? `${capitalize(shade.family)} ${shade.shade}`
-    : root && color === "slate"
-      ? "Default"
-      : NAMED[color as NamedColor].label;
+    : NAMED[color as NamedColor].label;
 }
 
 // How a color draws: Tailwind classes for the named colors, the exact values

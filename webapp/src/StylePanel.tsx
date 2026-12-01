@@ -74,7 +74,7 @@ export function StylePanel(props: {
       data-toolbar
       data-palette={props.palette}
       aria-label="Idea style"
-      class={`map-toolbar style-panel pointer-events-auto cursor-default ${props.class ?? ""}`}
+      class={`map-toolbar glass-host style-panel pointer-events-auto cursor-default ${props.class ?? ""}`}
     >
       <fieldset class="style-section">
         <legend class="style-label">Apply to</legend>
@@ -124,9 +124,9 @@ export function StylePanel(props: {
               <button
                 type="button"
                 class="style-swatch"
-                aria-label={colorLabel(color, props.root)}
+                aria-label={colorLabel(color)}
                 aria-pressed={props.color === color}
-                title={`${colorLabel(color, props.root)} for ${target()}`}
+                title={`${colorLabel(color)} for ${target()}`}
                 onPointerEnter={() => props.onPreview(color)}
                 onFocus={(e) => {
                   if (e.currentTarget.matches(":focus-visible"))
@@ -148,7 +148,7 @@ export function StylePanel(props: {
             aria-expanded={paletteOpen()}
             title={
               props.color !== undefined && custom()
-                ? `Other color: ${colorLabel(props.color, props.root)}`
+                ? `Other color: ${colorLabel(props.color)}`
                 : "Other color"
             }
             {...press(() => setPaletteOpen((open) => !open))}
@@ -206,7 +206,7 @@ function Palette(props: {
   const [pointed, setPointed] = createSignal<NodeColor>();
   const named = () => {
     const color = pointed() ?? props.color;
-    return color && isPickable(color) ? colorLabel(color, props.root) : "";
+    return color && isPickable(color) ? colorLabel(color) : "";
   };
   // The selected ideas' own color, when it is not a quick color yet.
   const addable = () => {
@@ -248,9 +248,7 @@ function Palette(props: {
           props.onPreview(color);
         }}
         root={props.root}
-        title={(color) =>
-          `${colorLabel(color, props.root)} for ${props.target}`
-        }
+        title={(color) => `${colorLabel(color)} for ${props.target}`}
       />
       <Show when={addable()}>
         {(color) => (
@@ -264,7 +262,7 @@ function Palette(props: {
             })}
           >
             <PlusIcon class="size-3.5" />
-            Add {colorLabel(color(), props.root)} to quick colors
+            Add {colorLabel(color())} to quick colors
           </button>
         )}
       </Show>

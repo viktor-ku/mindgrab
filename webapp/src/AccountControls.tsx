@@ -88,7 +88,7 @@ export function AccountControls(props: {
           ? "panel-account flex flex-col gap-1 text-sm"
           : "pointer-events-auto relative z-10 flex max-w-72 flex-col gap-1 text-sm cursor-default"
       }
-      classList={{ "map-toolbar": !bare() && !props.inline }}
+      classList={{ "map-toolbar glass-host": !bare() && !props.inline }}
       aria-label="Account"
     >
       <div class="flex min-h-9 items-center gap-1">
@@ -98,7 +98,7 @@ export function AccountControls(props: {
             const avatar = (
               <span
                 aria-hidden="true"
-                class="grid size-7 shrink-0 place-items-center rounded-full bg-stone-800 text-xs font-semibold text-white"
+                class="grid size-7 shrink-0 place-items-center rounded-full bg-ink text-xs font-semibold text-on-ink"
               >
                 {(user().name || user().email || "?")
                   .trim()
@@ -169,9 +169,6 @@ export function AccountControls(props: {
                     role="menu"
                     aria-label="Account menu"
                     class="map-toolbar menu-panel absolute top-full right-0 mt-2 w-60 cursor-default outline-none"
-                    // A backdrop blur stops at the island it sits in, so glass
-                    // here would show the search results it opens over.
-                    style={{ background: "var(--surface)" }}
                     onKeyDown={menuArrowKeys}
                   >
                     <div class="px-2.5 py-1.5">{identity()}</div>
