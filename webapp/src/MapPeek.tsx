@@ -172,6 +172,9 @@ export function MapPeek(props: {
       ),
     );
     const origin = viewOrigin();
+    // Moving it before it was shown no longer counts: it keeps fitting until
+    // the viewer moves the map they can see.
+    moved = false;
     batch(() => {
       setZoom(next);
       setLeft(-next * ((minX + maxX) / 2 - origin.x));
