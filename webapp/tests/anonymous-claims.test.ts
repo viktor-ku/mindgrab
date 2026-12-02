@@ -136,4 +136,14 @@ test("a claim skips untouched seeds, but not one a claimed map links to", async 
   expect(
     await ids(repository([linking, target, unlinked], [elsewhere])),
   ).toEqual([]);
+  // The open map left out as an untouched seed still goes when a map the
+  // account gets links to it, and stays out when none does.
+  const left = async (open: ProjectDocument) =>
+    (
+      await claimCandidates(repository([linking, target, unlinked]), 7, {
+        open: { id: open.id, include: false },
+      })
+    ).map((entry) => entry.id);
+  expect(await left(target)).toEqual([linking.id, target.id]);
+  expect(await left(unlinked)).toEqual([linking.id, target.id]);
 });

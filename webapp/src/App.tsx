@@ -3521,9 +3521,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     idea: string;
     to: string;
     owner: ProjectRepository;
-    // The view and branch focus to come back to.
+    // The view and branch focus to come back to, and the view leaving that
+    // focus returns to.
     view: ViewSnapshot;
     focus?: string;
+    focusReturn?: ViewSnapshot;
   }
   const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
   createEffect(
@@ -3552,6 +3554,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       owner,
       view: snapshotView(),
       focus: focusId(),
+      focusReturn,
     };
     setMapTrail((trail) => [...trail, step]);
     try {
@@ -3572,8 +3575,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       return;
     }
     if (doc().id !== step.from) return;
-    if (step.focus && details().has(step.focus)) focusBranch(step.focus);
-    else restoreView(step.view, false);
+    // Branch focus first, then the view inside it as it was left.
+    if (step.focus && details().has(step.focus)) {
+      focusBranch(step.focus);
+      focusReturn = step.focusReturn ?? focusReturn;
+    }
+    restoreView(step.view, false);
     if (!details().has(step.idea)) {
       showNotice({
         message: `The idea that opened “${truncate(step.name, 30)}” is gone`,

@@ -265,7 +265,10 @@ export function MapPeek(props: {
     // would add an idea to a map the peek has just closed over.
     makeEventListener(panel, "keydown", (e) => {
       if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
-      const buttons = [...panel.querySelectorAll<HTMLElement>("button")];
+      // The header's buttons; the drawing's are inert.
+      const buttons = [
+        ...panel.querySelectorAll<HTMLElement>(".map-peek-actions button"),
+      ];
       if (!buttons.length) return;
       e.preventDefault();
       const at = buttons.indexOf(document.activeElement as HTMLElement);

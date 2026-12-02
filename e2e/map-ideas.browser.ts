@@ -422,14 +422,21 @@ test("a peek shows the map view only, follows its idea, and Esc or a press outsi
   expect(await inner.evaluate((el) => el.style.transform)).not.toBe(before);
   expect(await node(idea).boundingBox()).toEqual(behind);
   // Tab goes round the peek's own buttons and never reaches the map.
+  const focusedText = () =>
+    page.evaluate(() =>
+      document.activeElement?.closest(".map-peek")
+        ? (document.activeElement.getAttribute("aria-label") ??
+          document.activeElement.textContent?.trim())
+        : "elsewhere",
+    );
   await page.keyboard.press("Tab");
+  expect(await focusedText()).toBe("Open");
   await page.keyboard.press("Tab");
+  expect(await focusedText()).toBe("Close peek");
   await page.keyboard.press("Tab");
-  expect(
-    await page.evaluate(() =>
-      document.activeElement?.closest(".map-peek") ? "peek" : "elsewhere",
-    ),
-  ).toBe("peek");
+  expect(await focusedText()).toBe("Open");
+  await page.keyboard.press("Shift+Tab");
+  expect(await focusedText()).toBe("Close peek");
   expect(await call("ids")).toEqual(ids);
   await page.keyboard.press("Escape");
   await peekPanel().waitFor({ state: "detached" });

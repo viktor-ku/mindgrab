@@ -89,7 +89,7 @@ function PickerBody(props: LinkMapPickerProps) {
   });
 
   // An Enter pressed before the maps were read takes the highlighted row once
-  // they are.
+  // they are, unless the filter or mode changed since.
   const [enterWaiting, setEnterWaiting] = createSignal(false);
   createEffect(() => {
     if (!enterWaiting() || !props.maps) return;
@@ -144,6 +144,7 @@ function PickerBody(props: LinkMapPickerProps) {
               {...press(() => {
                 setMode(option.mode);
                 setIndex(0);
+                setEnterWaiting(false);
                 input.focus();
               })}
             >
@@ -171,6 +172,7 @@ function PickerBody(props: LinkMapPickerProps) {
           onInput={(e) => {
             setQuery(e.currentTarget.value);
             setIndex(0);
+            setEnterWaiting(false);
           }}
           onKeyDown={onKeyDown}
         />

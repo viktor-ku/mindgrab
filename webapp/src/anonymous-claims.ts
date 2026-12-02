@@ -99,6 +99,9 @@ export async function claimCandidates(
         candidates.add(entry);
         unread.push(entry);
       }
+      // Left out as an untouched seed, unless a map the account gets links
+      // to it.
+      else seeds.set(entry.id, entry);
       continue;
     }
     if (entry.claim) {
