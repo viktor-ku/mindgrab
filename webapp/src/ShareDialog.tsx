@@ -5,6 +5,7 @@ import {
 } from "@tanstack/solid-query";
 import { createEffect, on, Show } from "solid-js";
 import { Dialog } from "./Dialog";
+import { truncate } from "./link-map-picker";
 import { LoroApi, SyncError } from "./loro-api";
 import { shareUrl } from "./shared-project";
 import { MOD_LABEL } from "./ShortcutsSettings";
@@ -401,7 +402,9 @@ function held<T>(query: {
 
 // Up to three names, then how many more: “A, B, C and 2 more”.
 export function listNames(names: readonly string[], shown = 3) {
-  const labels = names.map((name) => name.trim() || "Untitled map");
+  const labels = names.map(
+    (name) => truncate(name.trim(), 40) || "Untitled map",
+  );
   if (labels.length <= shown)
     return labels.length < 2
       ? (labels[0] ?? "")

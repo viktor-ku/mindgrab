@@ -13,6 +13,7 @@ import {
 import { Dialog } from "./Dialog";
 import { PlusIcon, SearchIcon } from "./icons";
 import {
+  clipName,
   type LinkMapChoice,
   type LinkMapMode,
   type LinkMapRow,
@@ -66,31 +67,39 @@ export function LinkMapPicker(props: LinkMapPickerProps): JSX.Element {
   );
 }
 
+const rowKey = (row: LinkMapRow) =>
+  row.kind === "map" ? `map:${row.map.id}` : "new";
+
 function PickerBody(props: LinkMapPickerProps) {
   let input!: HTMLInputElement;
   let list: HTMLDivElement | undefined;
   const listId = createUniqueId();
   const [mode, setMode] = createSignal<LinkMapMode>("link");
   const [query, setQuery] = createSignal(props.initialQuery);
-  const [index, setIndex] = createSignal(0);
+  // The highlighted row by what it offers, not where it stands, so a list
+  // read again (a map made or renamed elsewhere) keeps it on the same map.
+  // Unset, it is the map linked now until the filter is typed in, else the
+  // first row.
+  const [chosen, setChosen] = createSignal<string>();
+  const [typed, setTyped] = createSignal(false);
   // Nothing to choose until the maps are read: a new map offered meanwhile
   // would take an Enter meant for a map of that name. A memo, so the key
   // handlers read the rows rather than the query behind `maps`.
   const rows = createMemo(() =>
     props.maps ? linkMapRows(props.maps, query(), mode()) : [],
   );
-  // Relinking starts on the map linked now, once the maps are read.
-  let placed = false;
-  createEffect(() => {
-    if (placed || !props.maps) return;
-    placed = true;
-    const at = rows().findIndex(
-      (row) => row.kind === "map" && row.map.id === props.current,
-    );
-    if (at > 0) setIndex(at);
+  const active = createMemo(() => {
+    const list = rows();
+    const want =
+      chosen() ??
+      (props.current && !typed() ? `map:${props.current}` : undefined);
+    const at = want ? list.findIndex((row) => rowKey(row) === want) : -1;
+    return at >= 0 ? at : list.length ? 0 : -1;
   });
-  // The highlighted row, kept in the list as it shrinks.
-  const active = () => Math.min(index(), rows().length - 1);
+  const highlight = (at: number) => {
+    const row = rows()[at];
+    if (row) setChosen(rowKey(row));
+  };
   const optionId = (at: number) => `${listId}-${at}`;
 
   onMount(() => {
@@ -117,8 +126,8 @@ function PickerBody(props: LinkMapPickerProps) {
   const move = (step: number) => {
     const count = rows().length;
     if (!count) return;
-    const next = (active() + step + count) % count;
-    setIndex(next);
+    const next = (Math.max(0, active()) + step + count) % count;
+    highlight(next);
     list
       ?.querySelector(`#${CSS.escape(optionId(next))}`)
       ?.scrollIntoView({ block: "nearest" });
@@ -153,7 +162,7 @@ function PickerBody(props: LinkMapPickerProps) {
               aria-pressed={mode() === option.mode}
               {...press(() => {
                 setMode(option.mode);
-                setIndex(0);
+                setChosen(undefined);
                 setEnterWaiting(false);
                 input.focus();
               })}
@@ -181,7 +190,8 @@ function PickerBody(props: LinkMapPickerProps) {
           value={query()}
           onInput={(e) => {
             setQuery(e.currentTarget.value);
-            setIndex(0);
+            setChosen(undefined);
+            setTyped(true);
             setEnterWaiting(false);
           }}
           onKeyDown={onKeyDown}
@@ -214,7 +224,7 @@ function PickerBody(props: LinkMapPickerProps) {
                 role="option"
                 tabIndex={-1}
                 aria-selected={active() === at()}
-                onMouseMove={() => setIndex(at())}
+                onMouseMove={() => highlight(at())}
                 {...press(() => choose(row))}
               >
                 <Switch>
@@ -244,7 +254,9 @@ function PickerBody(props: LinkMapPickerProps) {
                     {(name) => (
                       <>
                         <span class="link-map-text">
-                          <span class="link-map-name">New map “{name()}”</span>
+                          <span class="link-map-name">
+                            New map “{clipName(name())}”
+                          </span>
                           <span class="link-map-detail">
                             Empty, and linked here
                           </span>

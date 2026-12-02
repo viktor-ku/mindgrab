@@ -300,6 +300,13 @@ test("an idea links to a map through the picker and shows its name and shape", a
   // The picker counts the maps that already use one.
   await node(same).click();
   await page.keyboard.press("Alt+l");
+  // Relinking starts on the map linked now, whatever sorts first.
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.textContent?.startsWith("Recipes"),
+  );
+  expect(await filter().inputValue()).toBe("");
   await filter().fill("Rec");
   expect(await option(/^Recipes/).textContent()).toContain("Linked");
   expect(await option(/^Recipes/).textContent()).toContain("Used in 1 map");

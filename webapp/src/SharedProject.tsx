@@ -76,6 +76,9 @@ async function sharedMapShape(token: string, signal: AbortSignal) {
 // A read-only, live view of a project opened from its share link. It keeps
 // the document in memory only: nothing touches the viewer's own projects, and
 // local changes are impossible because nothing here dispatches commands.
+// The most linked maps a shared view draws the shape of.
+const MAX_DRAWN_MAPS = 24;
+
 export function SharedProject(props: { token: string }) {
   const [doc, setDoc] = createSignal<ProjectDocument>();
   // Revoked links stay revoked for this page; a new link is a new URL.
@@ -250,22 +253,27 @@ export function SharedProject(props: { token: string }) {
     () =>
       new Map((followable.data?.maps ?? []).map((map) => [map.projectId, map])),
   );
-  // Each followable map's shape, read through its own link. A shape that
-  // can't be read is left out; the map idea still shows its name.
+  // Each followable map's shape, read through its own link, for the first
+  // few: each read is a whole map, and a map linking many more shows the
+  // rest by name. A shape that can't be read is left out; the map idea still
+  // shows its name.
+  const drawn = createMemo(() =>
+    [...followableMaps().values()].slice(0, MAX_DRAWN_MAPS),
+  );
   const shapes = createQueries(() => ({
-    queries: [...followableMaps().values()].map((map) => ({
+    queries: drawn().map((map) => ({
       queryKey: ["shared-map-shape", map.token],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         sharedMapShape(map.token, signal),
       enabled: !revoked(),
       // The owner may change a linked map while it is watched.
-      refetchInterval: 60_000,
+      refetchInterval: 120_000,
       refetchOnWindowFocus: true,
     })),
   }));
   const shapeOf = createMemo(() => {
     const byToken = new Map<string, MapShape>();
-    [...followableMaps().values()].forEach((map, index) => {
+    drawn().forEach((map, index) => {
       const shape = shapes[index]?.data;
       if (shape) byToken.set(map.token, shape);
     });

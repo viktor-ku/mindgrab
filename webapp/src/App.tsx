@@ -3717,7 +3717,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         anchor.top > window.innerHeight ||
         anchor.left > window.innerWidth)
     )
-      untrack(() => setPeek(undefined));
+      untrack(() => {
+        setPeek(undefined);
+        if (document.activeElement?.closest(".map-peek"))
+          canvas.focus({ preventScroll: true });
+      });
   });
   createEffect(
     on(
@@ -3739,8 +3743,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   };
   // Plain accessors, not expressions in the props: Solid wraps a conditional
   // prop in a memo that each read outside a root would leak.
+  // Maps read for an earlier opening are not offered: a map made since
+  // would be missing, and its name offered as a new map.
+  let linkingSince = 0;
   const pickerMaps = () =>
-    choicesQuery.isPlaceholderData ? undefined : choicesQuery.data;
+    choicesQuery.isPlaceholderData || choicesQuery.dataUpdatedAt < linkingSince
+      ? undefined
+      : choicesQuery.data;
   const choicesQuery = createQuery(() => {
     const owner = activeOwner();
     const current = doc().id;
@@ -3786,6 +3795,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     finishWriting();
     setPeek(undefined);
     setSelectedId(idea);
+    linkingSince = Date.now();
     setLinking(idea);
   }
   // The name comes from the picker: a map no idea here links yet has no look
@@ -7034,19 +7044,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           const idea = finishLinking();
           // Another idea's new map may still be on its way; this one is
           // made too. The same idea's is not made twice.
-          if (
-            idea &&
-            details().has(idea) &&
-            !queryClient
-              .getMutationCache()
-              .findAll({ mutationKey: CREATE_LINKED_KEY, status: "pending" })
-              .some(
-                (mutation) =>
-                  (mutation.state.variables as { idea?: string } | undefined)
-                    ?.idea === idea,
-              )
-          )
-            createMapMutation.mutate({ idea, name });
+          if (!idea || !details().has(idea)) return;
+          const making = queryClient
+            .getMutationCache()
+            .findAll({ mutationKey: CREATE_LINKED_KEY, status: "pending" })
+            .some(
+              (mutation) =>
+                (mutation.state.variables as { idea?: string } | undefined)
+                  ?.idea === idea,
+            );
+          if (making)
+            showNotice({
+              message: `A new map for “${truncate(nodeLabel(idea), 30)}” is still being made`,
+            });
+          else createMapMutation.mutate({ idea, name });
         }}
         onClose={finishLinking}
       />
