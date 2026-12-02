@@ -821,12 +821,27 @@ async fn shared(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result
 /// The shared map's revision, then one of its linked maps a viewer may follow:
 /// id, name and share link. A map with none has one row of `None`s.
 type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
-/// The maps each shared map's latest read revision links to, so viewers decode
-/// a revision once rather than on every request. Viewers arriving while it is
-/// read wait for that read instead of starting their own.
-pub(crate) type SharedLinks = Mutex<HashMap<Uuid, (i64, Arc<OnceCell<Arc<Vec<Uuid>>>>)>>;
-/// Past this many shared maps, the remembered links start over.
+/// The maps each shared revision links to, so viewers decode a revision once
+/// rather than on every request. Viewers arriving while it is read wait for
+/// that read instead of starting their own, whichever revisions overlap.
+pub(crate) type SharedLinks = Mutex<HashMap<(Uuid, i64), Arc<OnceCell<Arc<Vec<Uuid>>>>>>;
+/// Past this many shared revisions, the remembered links start over. Viewers
+/// already waiting on a read still share it.
 const MAX_SHARED_LINKS: usize = 10_000;
+/// The one read of a revision's links, started or not yet.
+fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<Vec<Uuid>>>> {
+    let mut remembered = links.lock().unwrap();
+    if let Some(cell) = remembered.get(&(id, revision)) {
+        return cell.clone();
+    }
+    if remembered.len() >= MAX_SHARED_LINKS {
+        remembered.clear();
+    }
+    remembered
+        .entry((id, revision))
+        .or_insert_with(|| Arc::new(OnceCell::new()))
+        .clone()
+}
 async fn linked_maps(
     app: &Backend,
     id: Uuid,
@@ -834,20 +849,7 @@ async fn linked_maps(
     revision: i64,
     view: Vec<u8>,
 ) -> Result<Arc<Vec<Uuid>>> {
-    let cell = {
-        let mut remembered = app.shared_links.lock().unwrap();
-        match remembered.get(&id) {
-            Some((read, cell)) if *read == revision => cell.clone(),
-            _ => {
-                if remembered.len() >= MAX_SHARED_LINKS {
-                    remembered.clear();
-                }
-                let cell = Arc::new(OnceCell::new());
-                remembered.insert(id, (revision, cell.clone()));
-                cell
-            }
-        }
-    };
+    let cell = links_cell(&app.shared_links, id, revision);
     // A failed read leaves the cell empty, and the next viewer tries again.
     cell.get_or_try_init(|| async move {
         let permit = app.compute.acquire(owner).await?;
@@ -976,5 +978,25 @@ async fn watch(
         {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_revisions_each_keep_their_one_read() {
+        let links = SharedLinks::default();
+        let map = Uuid::new_v4();
+        let first = links_cell(&links, map, 1);
+        let second = links_cell(&links, map, 2);
+        // A request for revision 2 in between does not replace revision 1's
+        // read, so a later request for 1 waits on the same one.
+        assert!(Arc::ptr_eq(&first, &links_cell(&links, map, 1)));
+        assert!(Arc::ptr_eq(&second, &links_cell(&links, map, 2)));
+        assert!(!Arc::ptr_eq(&first, &second));
+        // Another map's revision 1 is its own read.
+        assert!(!Arc::ptr_eq(&first, &links_cell(&links, Uuid::new_v4(), 1)));
     }
 }
