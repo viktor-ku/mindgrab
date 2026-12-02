@@ -10,7 +10,8 @@ import { redactEvent } from "./redact-share-tokens";
 // Maps are private writing: events carry counts and choices only, never idea
 // text, notes, or project names. Autocapture is off because it records the
 // text of clicked elements, and replay (enabled from the PostHog dashboard)
-// masks all text and inputs. Share-link tokens are stripped from every event
+// masks all text, inputs, and the attributes that repeat text (titles and
+// labels name ideas and linked maps). Share-link tokens are stripped from every event
 // and recording (see redact-share-tokens.ts).
 //
 // GDPR: nothing loads or leaves the browser until the visitor chooses.
@@ -150,6 +151,7 @@ async function load() {
         session_recording: {
           maskAllInputs: true,
           maskTextSelector: "*",
+          maskAttributeFn: maskTextAttribute,
         },
         // Share links carry their only credential in the path.
         before_send: redactEvent,
@@ -163,6 +165,26 @@ async function load() {
     }
   })();
   await loading;
+}
+
+// Attributes that carry readable text, such as an idea's or a linked map's
+// name in a tooltip or accessible label. Replay masks text, but not these.
+const TEXT_ATTRIBUTES = new Set([
+  "title",
+  "alt",
+  "placeholder",
+  "aria-label",
+  "aria-description",
+  "aria-roledescription",
+  "aria-valuetext",
+  "aria-placeholder",
+]);
+
+// Masks a text attribute the way replay masks text: one * per character.
+export function maskTextAttribute(name: string, value: string) {
+  return TEXT_ATTRIBUTES.has(name.toLowerCase())
+    ? "*".repeat(value.length)
+    : value;
 }
 
 export function startAnalytics() {

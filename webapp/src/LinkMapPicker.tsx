@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createMemo,
   createSignal,
   createUniqueId,
@@ -87,6 +88,15 @@ function PickerBody(props: LinkMapPickerProps) {
     input.select();
   });
 
+  // An Enter pressed before the maps were read takes the highlighted row once
+  // they are.
+  const [enterWaiting, setEnterWaiting] = createSignal(false);
+  createEffect(() => {
+    if (!enterWaiting() || !props.maps) return;
+    setEnterWaiting(false);
+    choose(rows()[active()]);
+  });
+
   const choose = (row: LinkMapRow | undefined) => {
     if (!row) return;
     if (row.kind === "new") props.onCreate(row.name);
@@ -111,7 +121,9 @@ function PickerBody(props: LinkMapPickerProps) {
       move(e.key === "ArrowDown" ? 1 : -1);
     } else if (e.key === "Enter") {
       e.preventDefault();
-      choose(rows()[active()]);
+      if (e.repeat) return;
+      if (props.maps) choose(rows()[active()]);
+      else setEnterWaiting(true);
     }
   };
 
@@ -198,7 +210,7 @@ function PickerBody(props: LinkMapPickerProps) {
                     {(map) => (
                       <>
                         <span class="link-map-text">
-                          <span class="link-map-name">
+                          <span class="link-map-name" title={map().name}>
                             {map().name}
                             <Show when={map().id === props.current}>
                               <span class="link-map-current">Linked</span>

@@ -1,4 +1,5 @@
 import type { MapShape } from "./map-thumb";
+import { LIMITS } from "./project-document";
 
 // A map the link picker offers: another map an idea can stand for.
 export interface LinkMapChoice {
@@ -70,4 +71,20 @@ export function linkMapRows(
 export function usedInLabel(count: number) {
   if (count <= 0) return undefined;
   return `Used in ${count} ${count === 1 ? "map" : "maps"}`;
+}
+
+// A map name within the bytes a name may take, cut at a word where one is
+// near, not in the middle of one.
+export function clipName(text: string, bytes = LIMITS.nameBytes) {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= bytes) return text;
+  let cut = "";
+  let used = 0;
+  for (const char of text) {
+    used += encoder.encode(char).length;
+    if (used > bytes) break;
+    cut += char;
+  }
+  const space = cut.search(/\s\S*$/);
+  return (space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd();
 }

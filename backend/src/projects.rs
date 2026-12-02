@@ -826,7 +826,8 @@ type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
 /// that read instead of starting their own, whichever revisions overlap.
 pub(crate) type SharedLinks = Mutex<HashMap<(Uuid, i64), Arc<OnceCell<Arc<Vec<Uuid>>>>>>;
 /// Past this many shared revisions, the remembered links start over, except
-/// reads still in progress, which later viewers keep sharing.
+/// reads still in progress, which later viewers keep sharing. A read that
+/// failed and that nobody waits on any more is not in progress.
 const MAX_SHARED_LINKS: usize = 10_000;
 /// The one read of a revision's links, started or not yet.
 fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<Vec<Uuid>>>> {
@@ -835,7 +836,9 @@ fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<
         return cell.clone();
     }
     if remembered.len() >= MAX_SHARED_LINKS {
-        remembered.retain(|_, cell| !cell.initialized());
+        // A read in progress holds a clone of its cell; the lock keeps new
+        // clones from being made meanwhile.
+        remembered.retain(|_, cell| !cell.initialized() && Arc::strong_count(cell) > 1);
     }
     remembered
         .entry((id, revision))
@@ -1005,13 +1008,16 @@ mod tests {
         let links = SharedLinks::default();
         let reading = links_cell(&links, Uuid::new_v4(), 1);
         let (id, revision) = *links.lock().unwrap().keys().next().unwrap();
-        for _ in 1..MAX_SHARED_LINKS {
+        // A read that failed leaves its cell empty, held by nobody.
+        drop(links_cell(&links, Uuid::new_v4(), 1));
+        for _ in 2..MAX_SHARED_LINKS {
             links_cell(&links, Uuid::new_v4(), 1)
                 .set(Arc::new(Vec::new()))
                 .unwrap();
         }
-        // The next new revision starts the links over: the finished reads go,
-        // the one in progress stays for the viewers who ask for it next.
+        // The next new revision starts the links over: the finished and the
+        // failed reads go, the one in progress stays for the viewers who ask
+        // for it next.
         links_cell(&links, Uuid::new_v4(), 1);
         assert_eq!(links.lock().unwrap().len(), 2);
         assert!(Arc::ptr_eq(&reading, &links_cell(&links, id, revision)));

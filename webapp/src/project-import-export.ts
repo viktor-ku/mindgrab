@@ -119,7 +119,9 @@ function nodeSchema(depth: number): z.ZodType<ProjectFileNode> {
       position: PositionSchema.optional(),
       gap: GapSchema.optional(),
       endGap: GapSchema.optional(),
-      map: z.string().refine(isProjectId, "Invalid map id.").optional(),
+      // A link that isn't a map id is dropped: the idea comes back as a
+      // plain idea instead of the whole backup being refused.
+      map: z.string().refine(isProjectId).optional().catch(undefined),
       children:
         depth < PROJECT_FILE_MAX_DEPTH
           ? z.array(nodeSchema(depth + 1))

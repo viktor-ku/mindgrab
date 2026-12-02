@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { claimCandidates } from "../src/anonymous-claims";
 import {
   createChild,
   createProjectDocument,
@@ -8,9 +9,14 @@ import {
   projectForest,
   renameProject,
   setNodeColor,
+  setNodeMap,
   setNodeNote,
 } from "../src/project-document";
 import type { ProjectDocument } from "../src/project-document";
+import type {
+  CatalogEntry,
+  ProjectRepository,
+} from "../src/project-repository";
 import { generateProjectName } from "../src/project-names";
 import { EditHistory } from "../src/undo-history";
 
@@ -75,4 +81,59 @@ test("only an untouched seed is pristine; any edit keeps the map", () => {
   createRoot(twoRoots, { text: "" });
   expect(pristine(twoRoots)).toBe(false);
   expect(isPristineSeed([], generateProjectName())).toBe(false);
+});
+
+// Just what choosing the maps to claim reads from the anonymous repository.
+const repository = (maps: ProjectDocument[], claims: CatalogEntry[] = []) =>
+  ({
+    list: async () => [
+      ...maps.map(
+        (doc): CatalogEntry => ({
+          id: doc.id,
+          name: doc.view().name,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          registration: "pending",
+          ...claims.find((entry) => entry.id === doc.id),
+        }),
+      ),
+    ],
+    open: async (id: string) => ({
+      doc: maps.find((doc) => doc.id === id),
+      close: async () => {},
+    }),
+    preferences: { levels: async () => ({ map: {} }) },
+  }) as unknown as ProjectRepository;
+
+test("a claim skips untouched seeds, but not one a claimed map links to", async () => {
+  const linking = seed();
+  renameProject(linking, "Hiring");
+  const target = seed();
+  setNodeMap(linking, root(linking), target.id);
+  const unlinked = seed();
+  const ids = async (source: ProjectRepository) =>
+    (await claimCandidates(source, 7)).map((entry) => entry.id);
+
+  expect(await ids(repository([linking, target, unlinked]))).toEqual([
+    linking.id,
+    target.id,
+  ]);
+  // Also when the linking map was copied to the account before.
+  const copied: CatalogEntry = {
+    id: linking.id,
+    name: "Hiring",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    registration: "registered",
+    claim: { ownerId: 7, targetId: linking.id, phase: "complete" },
+  };
+  expect(await ids(repository([linking, target, unlinked], [copied]))).toEqual([
+    target.id,
+  ]);
+  // A map another account took leaves its seeds behind.
+  const elsewhere: CatalogEntry = {
+    ...copied,
+    claim: { ownerId: 8, targetId: linking.id, phase: "complete" },
+  };
+  expect(
+    await ids(repository([linking, target, unlinked], [elsewhere])),
+  ).toEqual([]);
 });

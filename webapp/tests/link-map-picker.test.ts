@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  clipName,
   filterMaps,
   type LinkMapChoice,
   linkMapRows,
@@ -88,4 +89,19 @@ test("the line under a map counts the maps that use it", () => {
   expect(usedInLabel(0)).toBeUndefined();
   expect(usedInLabel(1)).toBe("Used in 1 map");
   expect(usedInLabel(3)).toBe("Used in 3 maps");
+});
+
+test("clipName keeps names that fit and cuts long ones by bytes at a word", () => {
+  expect(clipName("Recipes")).toBe("Recipes");
+  const words = "Quarterly planning ".repeat(20);
+  const clipped = clipName(words);
+  expect(new TextEncoder().encode(clipped).length).toBeLessThanOrEqual(200);
+  // Whole words only: what follows the cut is a space.
+  expect(words.startsWith(clipped)).toBe(true);
+  expect(words[clipped.length]).toBe(" ");
+  // Four bytes a character: 50 fit, though 100 UTF-16 units would not.
+  const emoji = "🍲".repeat(80);
+  expect(clipName(emoji)).toBe("🍲".repeat(50));
+  // One long word is cut where the bytes run out.
+  expect(clipName("a".repeat(300))).toBe("a".repeat(200));
 });

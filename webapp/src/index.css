@@ -2539,6 +2539,12 @@ kbd {
   font-weight: 600;
 }
 .map-idea-subtitle {
+  /* A long map name takes two lines at most. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   font-size: 0.72rem;
   font-weight: 400;
   opacity: 0.66;
@@ -2597,6 +2603,11 @@ kbd {
 }
 
 /* Link map picker */
+/* Held near the top, so the filter stays put while the list under it
+   shrinks and grows with what is typed. */
+.dialog-center:has(.link-map-picker) {
+  margin-top: min(12vh, 6rem);
+}
 /* How the map joins the idea as two raised choices, a
    filter, and the maps, each named first with its shape on the right. */
 .link-map-picker {

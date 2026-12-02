@@ -29,6 +29,7 @@ export function ShareDialog(props: {
 }) {
   let linkField: HTMLInputElement | undefined;
   let linkSwitch: HTMLButtonElement | undefined;
+  let copyButton: HTMLButtonElement | undefined;
   const queryClient = useQueryClient();
   // The link is selected before the clipboard write, so it can always be
   // copied by hand, even when the browser denies or holds the write.
@@ -92,17 +93,20 @@ export function ShareDialog(props: {
     retry: false,
     gcTime: 0,
   }));
-  // Linked maps without a link: those in the cloud can be shared from here;
-  // the others are not in the cloud yet.
+  // Linked maps without a link: this account's maps in the cloud can be
+  // shared from here; the others are not this account's cloud maps (not
+  // saved there yet, or another account's).
   const unshared = () => {
     const links = linkedLinks.data;
-    if (!links) return { shareable: [], elsewhere: 0 };
-    const shareable = linkedIds().filter(
-      (id) => links.has(id) && !links.get(id),
+    if (!links) return { shareable: [], elsewhere: 0, names: [] };
+    const missing = linkedIds().filter((id) => !links.get(id));
+    const names = new Map(
+      (props.linkedMaps ?? []).map((map) => [map.id, map.name]),
     );
     return {
-      shareable,
-      elsewhere: linkedIds().filter((id) => !links.has(id)).length,
+      shareable: missing.filter((id) => links.has(id)),
+      elsewhere: missing.filter((id) => !links.has(id)).length,
+      names: missing.map((id) => names.get(id) ?? ""),
     };
   };
   const privateCount = () => unshared().shareable.length + unshared().elsewhere;
@@ -243,6 +247,7 @@ export function ShareDialog(props: {
               onFocus={(e) => e.currentTarget.select()}
             />
             <button
+              ref={copyButton}
               type="button"
               class="primary-button compact shrink-0"
               {...press(() => copy.mutate(url()))}
@@ -283,10 +288,10 @@ export function ShareDialog(props: {
             {(count) => (
               <div class="mt-4 rounded-md bg-stone-100 p-3 text-sm leading-6 text-stone-600">
                 <p>
-                  This map links {count()}{" "}
-                  {count() === 1 ? "map that isn’t" : "maps that aren’t"}{" "}
-                  shared. Viewers will see {count() === 1 ? "it" : "them"} as
-                  private.
+                  This map links {count() === 1 ? "a map" : `${count()} maps`}{" "}
+                  that {count() === 1 ? "isn’t" : "aren’t"} shared (
+                  {listNames(unshared().names)}). Viewers will see{" "}
+                  {count() === 1 ? "it" : "them"} as private.
                 </p>
                 <Show when={unshared().elsewhere}>
                   {(elsewhere) => (
@@ -298,8 +303,9 @@ export function ShareDialog(props: {
                         : elsewhere() === 1
                           ? "One of them isn’t"
                           : `${elsewhere()} of them aren’t`}{" "}
-                      in Mindgrab Cloud, so {elsewhere() === 1 ? "it" : "they"}{" "}
-                      can’t be shared from here.
+                      saved to your account in Mindgrab Cloud, so{" "}
+                      {elsewhere() === 1 ? "it" : "they"} can’t be shared from
+                      here.
                     </p>
                   )}
                 </Show>
@@ -308,7 +314,12 @@ export function ShareDialog(props: {
                     type="button"
                     class="map-control outlined mt-2"
                     disabled={shareLinked.isPending || linkedLinks.isFetching}
-                    {...press(() => shareLinked.mutate(unshared().shareable))}
+                    {...press(() => {
+                      shareLinked.mutate(unshared().shareable);
+                      // This button disables itself and goes away once the
+                      // maps are shared; the link is what comes next.
+                      copyButton?.focus();
+                    })}
                   >
                     {shareLinked.isPending
                       ? "Sharing…"
@@ -333,7 +344,13 @@ export function ShareDialog(props: {
             ? "Updating the link…"
             : link.isPending && link.isFetching
               ? "Checking the link…"
-              : ""}
+              : shareLinked.isPending
+                ? "Sharing the linked maps…"
+                : shareLinked.isSuccess
+                  ? `Shared ${shareLinked.variables.length} linked ${
+                      shareLinked.variables.length === 1 ? "map" : "maps"
+                    }.`
+                  : ""}
         </p>
         <Show when={error()}>
           <p role="alert" class="mt-3 text-sm text-bad">
@@ -356,4 +373,14 @@ export function ShareDialog(props: {
       </Show>
     </Dialog>
   );
+}
+
+// Up to three names, then how many more: “A, B, C and 2 more”.
+export function listNames(names: readonly string[], shown = 3) {
+  const labels = names.map((name) => name.trim() || "Untitled map");
+  if (labels.length <= shown)
+    return labels.length < 2
+      ? (labels[0] ?? "")
+      : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+  return `${labels.slice(0, shown).join(", ")} and ${labels.length - shown} more`;
 }

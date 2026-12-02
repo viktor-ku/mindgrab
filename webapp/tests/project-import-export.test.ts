@@ -157,7 +157,7 @@ test("an older map's colors from its document reach its backup", () => {
   expect(current.preferences?.links).toBe("square");
 });
 
-test("a backup keeps which map each map idea stands for, and rejects bad links", () => {
+test("a backup keeps which map each map idea stands for, and drops bad links", () => {
   const linked = crypto.randomUUID();
   const input = file([
     {
@@ -176,6 +176,27 @@ test("a backup keeps which map each map idea stands for, and rejects bad links",
   } finally {
     doc.destroy();
   }
-  const bad = file([{ ...leaf("root"), map: "not-a-map" }]);
-  expect(() => parseProjectFile(JSON.stringify(bad))).toThrow();
+  // A bad link on one idea makes it a plain idea; the rest still imports.
+  const bad = file([
+    {
+      ...leaf("root"),
+      map: "not-a-map",
+      children: [
+        { ...leaf("number"), map: 7 as unknown as string },
+        { ...leaf("kept"), map: linked },
+      ],
+    },
+  ]);
+  const imported = prepareProjectImport(parseProjectFile(JSON.stringify(bad)));
+  expect(imported.content.nodes.map((node) => [node.text, node.map])).toEqual([
+    ["root", undefined],
+    ["number", undefined],
+    ["kept", linked],
+  ]);
+  const plain = importProjectDocument(crypto.randomUUID(), imported.content);
+  try {
+    expect(plain.view().nodes.filter((node) => node.map)).toHaveLength(1);
+  } finally {
+    plain.destroy();
+  }
 });

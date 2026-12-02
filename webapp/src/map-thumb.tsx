@@ -4,7 +4,7 @@ import type { DocumentView } from "./project-document";
 
 // How an idea that links to another map shows that map. `ready` has its name
 // and shape; `private` is a map a share link may not show; `missing` is a map
-// that was deleted or is out of reach. `loading` stands in until it is read.
+// that was deleted or is not on this device or account. `loading` stands in until it is read.
 export type MapIdeaLook =
   | { kind: "ready"; name: string; shape?: MapShape }
   | { kind: "loading" }
@@ -16,11 +16,14 @@ export type MapIdeaLook =
 export function mapIdeaSubtitle(look: MapIdeaLook, text: string) {
   switch (look.kind) {
     case "ready":
-      return look.name.trim() === text.trim() ? undefined : look.name;
+      return look.name.trim().toLocaleLowerCase() ===
+        text.trim().toLocaleLowerCase()
+        ? undefined
+        : look.name;
     case "private":
       return "Private map";
     case "missing":
-      return "Map was deleted";
+      return "Map not found";
     case "loading":
       return undefined;
   }

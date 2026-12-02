@@ -71,8 +71,15 @@ test("nothing is sent before the visitor chooses, and declining never identifies
   const [, , options] = calls.find(([name]) => name === "init") as [
     string,
     string,
-    { api_host: string; rewriteRequestPath: (url: URL) => URL },
+    {
+      api_host: string;
+      rewriteRequestPath: (url: URL) => URL;
+      session_recording: { maskAttributeFn: unknown };
+    },
   ];
+  expect(options.session_recording.maskAttributeFn).toBe(
+    analytics.maskTextAttribute,
+  );
   expect(options.api_host).toEndWith("/ingest.php");
   expect(
     options.rewriteRequestPath(new URL(`${options.api_host}/e/`)).href,
@@ -82,4 +89,13 @@ test("nothing is sent before the visitor chooses, and declining never identifies
   analytics.track("signed_out");
   expect(names()).toEqual(["capture"]);
   expect(document.cookie).toContain("mindgrab_analytics_consent=denied");
+});
+
+test("replay masks attributes that repeat text, such as linked map names", () => {
+  expect(analytics.maskTextAttribute("title", "Holiday plans")).toBe(
+    "*************",
+  );
+  expect(analytics.maskTextAttribute("aria-label", "Open Q3")).toBe("*******");
+  expect(analytics.maskTextAttribute("class", "map-idea")).toBe("map-idea");
+  expect(analytics.maskTextAttribute("href", "/p/1")).toBe("/p/1");
 });

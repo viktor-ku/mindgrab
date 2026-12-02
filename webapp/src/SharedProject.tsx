@@ -127,6 +127,8 @@ export function SharedProject(props: { token: string }) {
   // Show each newer committed revision. Viewers get the map without its edit
   // history, so revisions share none and each one replaces the document.
   let revision = -1n;
+  // The revision on screen, so what depends on it is read again with it.
+  const [shownRevision, setShownRevision] = createSignal<string>();
   createEffect(
     on(
       () => snapshot.data,
@@ -139,7 +141,10 @@ export function SharedProject(props: { token: string }) {
             openProjectDocument(data.projectId, [decodeBase64(data.data)]),
           );
           revision = next;
-          setBroken(false);
+          batch(() => {
+            setShownRevision(data.revision);
+            setBroken(false);
+          });
         } catch {
           setBroken(true);
         }
@@ -214,26 +219,36 @@ export function SharedProject(props: { token: string }) {
   });
 
   // The maps this map's ideas link to that viewers may open: the owner's
-  // maps that are shared too. Asked again when the linked maps change, and on
-  // focus and reconnect, so a link the owner turns on or off shows without a
-  // reload. Every other linked map shows as private.
+  // maps that are shared too. Asked again with each revision shown (the
+  // links may have changed), every minute, and on focus and reconnect, so a
+  // link the owner turns on or off shows without a reload. Every other linked
+  // map shows as private.
   const linkedIds = () => view()?.maps() ?? [];
-  const followable = createQuery(() => ({
-    queryKey: ["shared-maps", props.token, linkedIds()],
-    queryFn: ({ signal }) => fetchSharedMaps(props.token, signal),
-    enabled: !revoked() && linkedIds().length > 0,
-    // The maps known so far stay shown while a changed set is read.
-    placeholderData: keepPreviousData,
-    retry: (failures, error) =>
-      failures < QUICK_RETRIES &&
-      error instanceof SharedProjectError &&
-      error.kind === "retry",
-    retryDelay: saveRetryDelay,
-    refetchOnWindowFocus: true,
-    refetchOnReconnect: true,
-  }));
+  const followable = createQuery(() => {
+    const asked = linkedIds();
+    return {
+      queryKey: ["shared-maps", props.token, shownRevision(), asked],
+      queryFn: async ({ signal }: { signal: AbortSignal }) => ({
+        asked: new Set(asked),
+        maps: await fetchSharedMaps(props.token, signal),
+      }),
+      enabled: !revoked() && asked.length > 0,
+      // The answer so far stays shown while a newer one is read, so cards
+      // keep their look instead of blinking to loading.
+      placeholderData: keepPreviousData,
+      refetchInterval: 60_000,
+      retry: (failures: number, error: Error) =>
+        failures < QUICK_RETRIES &&
+        error instanceof SharedProjectError &&
+        error.kind === "retry",
+      retryDelay: saveRetryDelay,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+    };
+  });
   const followableMaps = createMemo(
-    () => new Map((followable.data ?? []).map((map) => [map.projectId, map])),
+    () =>
+      new Map((followable.data?.maps ?? []).map((map) => [map.projectId, map])),
   );
   // Each followable map's shape, read through its own link. A shape that
   // can't be read is left out; the map idea still shows its name.
@@ -264,7 +279,10 @@ export function SharedProject(props: { token: string }) {
         name: followed.name ?? "",
         shape: shapeOf().get(followed.token),
       };
-    // A map just linked is not known yet; one that can't be read is private.
+    // A map the last answer covered and left out is private; one linked
+    // since is not known until the next answer arrives.
+    const answer = followable.data;
+    if (answer?.asked.has(map)) return { kind: "private" };
     if (followable.isPending || followable.isPlaceholderData)
       return { kind: "loading" };
     return { kind: "private" };

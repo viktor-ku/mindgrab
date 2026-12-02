@@ -308,18 +308,14 @@ test("an idea links to a map through the picker and shows its name and shape", a
   expect(await selected()).toBe(same);
 });
 
-test("Enter in the picker before the maps are read never makes a second map of that name", async () => {
+test("Enter in the picker before the maps are read takes the map of that name once they are", async () => {
   const { recipes, homeRoot } = await twoMaps();
   const idea = await addChild(homeRoot, "Recipes");
   await node(idea).click();
   await page.keyboard.press("Alt+l");
   await page.keyboard.press("Enter");
-  // Either nothing was offered yet, or the map named "Recipes" was.
-  if (await picker().isVisible()) {
-    await option(/^Recipes/).waitFor();
-    expect(await option(/^New map/).count()).toBe(0);
-    await page.keyboard.press("Enter");
-  }
+  // The Enter waits for the maps and then takes the one named "Recipes".
+  await picker().waitFor({ state: "hidden" });
   await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
   expect(await linkOf(idea)).toBe(recipes);
   await page.getByRole("button", { name: "Project menu" }).click();
@@ -358,7 +354,7 @@ test("a map idea opens its map, and the trail leads back with it selected", asyn
   await opened(home);
   await ready();
   await node(idea).click({ button: "right" });
-  await page.getByRole("menuitem", { name: /^Open Recipes/ }).click();
+  await page.getByRole("menuitem", { name: /^Open “Recipes”/ }).click();
   await opened(recipes);
   await ready();
   // Opening a map another way leaves the trail.
@@ -366,7 +362,7 @@ test("a map idea opens its map, and the trail leads back with it selected", asyn
   expect(await trail().count()).toBe(0);
 });
 
-test("a peek shows the map view only, and Esc, a press outside or panning close it", async () => {
+test("a peek shows the map view only, follows its idea, and Esc or a press outside close it", async () => {
   const { recipes, idea } = await twoMaps();
   await link(idea, "Recipes");
   await watchCanvas();
@@ -425,10 +421,21 @@ test("a peek shows the map view only, and Esc, a press outside or panning close 
   await page.mouse.up();
   expect(await inner.evaluate((el) => el.style.transform)).not.toBe(before);
   expect(await node(idea).boundingBox()).toEqual(behind);
+  // Tab goes round the peek's own buttons and never reaches the map.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  expect(
+    await page.evaluate(() =>
+      document.activeElement?.closest(".map-peek") ? "peek" : "elsewhere",
+    ),
+  ).toBe("peek");
+  expect(await call("ids")).toEqual(ids);
   await page.keyboard.press("Escape");
   await peekPanel().waitFor({ state: "detached" });
-  // The idea stays selected, and nothing in the peeked map changed.
+  // The idea stays selected, and the keys are the map's again.
   expect(await selected()).toBe(idea);
+  expect(await focused()).toBe("Mind map canvas");
 
   // The toolbar's Peek toggles it; a press on the map closes it.
   await toolbarButton("Peek").click();
@@ -440,11 +447,23 @@ test("a peek shows the map view only, and Esc, a press outside or panning close 
   await peekPanel().waitFor();
   await page.mouse.click(20, 400);
   await peekPanel().waitFor({ state: "detached" });
-  // Panning the map moves it away from the peek, which closes.
+  // Scrolling the map along keeps the peek beside its idea.
   await node(idea).click();
   await page.keyboard.press("Alt+p");
   await peekPanel().waitFor();
+  await page.mouse.move(20, 400);
   await page.mouse.wheel(0, 120);
+  await page.waitForTimeout(100);
+  const moved = await node(idea).boundingBox();
+  const followed = await peekPanel().boundingBox();
+  if (!moved || !followed) throw new Error("No peek or idea on screen.");
+  expect(
+    followed.x >= moved.x + moved.width - 1 ||
+      followed.x + followed.width <= moved.x + 1,
+  ).toBe(true);
+  expect(followed.y).toBeLessThan(moved.y + moved.height);
+  expect(followed.y + followed.height).toBeGreaterThan(moved.y);
+  await page.keyboard.press("Escape");
   await peekPanel().waitFor({ state: "detached" });
 
   // Open in the peek opens the map.
@@ -465,7 +484,7 @@ test("unlink keeps the idea's text, note and color, and undoes", async () => {
   // The map idea's menu.
   const menu = page.getByRole("menu");
   for (const name of [
-    /^Open Recipes/,
+    /^Open “Recipes”/,
     /^Peek inside/,
     /^Link another map…/,
     /^Turn into a copy/,
@@ -607,7 +626,7 @@ test("copied branches keep their map ideas, and a link to a deleted map says so"
     `[data-node-id="${lost.id}"][data-map-link="missing"]`,
   );
   expect(await node(lost.id).locator(".map-idea-subtitle").textContent()).toBe(
-    "Map was deleted",
+    "Map not found",
   );
   expect(
     await node(lost.id)
@@ -619,7 +638,7 @@ test("copied branches keep their map ideas, and a link to a deleted map says so"
   expect(await toolbarButton("Peek").isDisabled()).toBe(true);
   // Shortcuts say why instead of opening nothing.
   await page.keyboard.press("ControlOrMeta+Enter");
-  await notice(/deleted or can't be reached/).waitFor();
+  await notice(/deleted or is out of reach/).waitFor();
   expect(await peekPanel().count()).toBe(0);
 });
 

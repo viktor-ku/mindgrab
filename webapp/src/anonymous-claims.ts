@@ -29,28 +29,38 @@ export interface OpenClaim extends OpenCandidate {
   beforeComplete: (sourceId: string, targetId: string) => Promise<void>;
 }
 
-// A map that cannot be read is not known to be empty, so it stays a candidate.
-async function pristine(source: ProjectRepository, id: string) {
+// Whether a map is an untouched seed, and the maps its ideas link to. A map
+// that cannot be read is not known to be empty, so it stays a candidate.
+async function inspect(
+  source: ProjectRepository,
+  id: string,
+  { seed = true } = {},
+) {
   try {
     const handle = await source.open(id, { remember: false });
     try {
       const state = readProject(handle.doc);
+      if (state.status !== "ready") return { pristine: false, links: [] };
+      const links = state.view.nodes.flatMap((node) =>
+        node.map ? [node.map] : [],
+      );
+      if (!seed) return { pristine: false, links };
       // Read after the document: adopting an older map's preferences in
       // another tab stores them before the document forgets its own copy.
       const own = (await source.preferences.levels(id)).map;
-      return (
-        state.status === "ready" &&
-        isPristineSeed(
+      return {
+        pristine: isPristineSeed(
           projectForest(state.view),
           state.view.name,
           Object.keys(own).length > 0 || !!state.view.legacy,
-        )
-      );
+        ),
+        links,
+      };
     } finally {
       await handle.close();
     }
   } catch {
-    return false;
+    return { pristine: false, links: [] };
   }
 }
 
@@ -61,31 +71,60 @@ export const waitingToCopy = (entry: CatalogEntry) =>
 // Memory-only maps are left alone. Pending markers of any owner are intent
 // and can be re-bound; complete markers of other owners are never touched,
 // and an owner's own come back only for the open map or for edits made after
-// the copy. Untouched seeds other than the open map are never worth copying.
+// the copy. Untouched seeds other than the open map are not worth copying,
+// unless a map the account gets links to one: its link would lead nowhere.
 export async function claimCandidates(
   source: ProjectRepository,
   ownerId: number,
   { open }: { open?: OpenCandidate } = {},
 ) {
-  const candidates: CatalogEntry[] = [];
-  for (const entry of await source.list({ includeClaims: true })) {
+  const entries = await source.list({ includeClaims: true });
+  const candidates = new Set<CatalogEntry>();
+  // The untouched seeds left behind for now, by id.
+  const seeds = new Map<string, CatalogEntry>();
+  // Maps the account has or gets, whose links have not been read yet.
+  const unread: CatalogEntry[] = [];
+  const linked = new Set<string>();
+  for (const entry of entries) {
     if (entry.saving?.local === false) continue;
     if (entry.claim?.phase === "complete") {
-      if (
-        entry.claim.ownerId === ownerId &&
-        (entry.id === open?.id || entry.claim.stale)
-      )
-        candidates.push(entry);
+      if (entry.claim.ownerId !== ownerId) continue;
+      // Copied already: its links count even when it isn't copied again.
+      unread.push(entry);
+      if (entry.id === open?.id || entry.claim.stale) candidates.add(entry);
       continue;
     }
     if (entry.id === open?.id) {
-      if (open.include) candidates.push(entry);
+      if (open.include) {
+        candidates.add(entry);
+        unread.push(entry);
+      }
       continue;
     }
-    if (!entry.claim && (await pristine(source, entry.id))) continue;
-    candidates.push(entry);
+    if (entry.claim) {
+      candidates.add(entry);
+      unread.push(entry);
+      continue;
+    }
+    const { pristine, links } = await inspect(source, entry.id);
+    if (pristine) {
+      seeds.set(entry.id, entry);
+      continue;
+    }
+    for (const id of links) linked.add(id);
+    candidates.add(entry);
   }
-  return candidates;
+  // A seed links nothing, so one pass over the rest finds every seed needed.
+  if (seeds.size)
+    for (const entry of unread)
+      for (const id of (await inspect(source, entry.id, { seed: false })).links)
+        linked.add(id);
+  for (const id of linked) {
+    const seed = seeds.get(id);
+    if (seed) candidates.add(seed);
+  }
+  // In catalog order, as before.
+  return entries.filter((entry) => candidates.has(entry));
 }
 
 // A tab killed right after a keystroke saves the edit but never flags it.

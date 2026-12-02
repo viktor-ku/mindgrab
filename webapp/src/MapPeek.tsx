@@ -40,6 +40,9 @@ export {
 
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 2;
+// Smaller than this, a fitted map is a smudge; a bigger map starts here at its
+// central idea instead, to pan around.
+const FIT_MIN = 0.4;
 // Room around the map when it is fitted to the panel.
 const FIT_PADDING = 20;
 
@@ -51,15 +54,18 @@ export function MapPeek(props: {
   name: string;
   // Undefined while the map loads.
   view: DocumentView | undefined;
-  // The map idea's rect on screen; the peek opens beside it.
-  anchor: DOMRect;
+  // The map could not be read.
+  unavailable?: boolean;
+  // The map idea's rect on screen; the peek stands beside it.
+  anchor: { left: number; top: number; right: number; bottom: number };
   // How the map ideas inside the peeked map show their own maps.
   mapLook?: (mapId: string) => MapIdeaLook;
   // How the lines to children are drawn, as on the map behind.
   linkStyle?: LinkStyle;
-  // What opened the peek. A press on it is left to it, and Esc returns focus
-  // to it.
+  // What opened the peek. A press on it is left to it.
   trigger?: () => HTMLElement | null | undefined;
+  // Where focus goes when Esc closes the peek.
+  returnFocus?: () => HTMLElement | null | undefined;
   onOpen: () => void;
   onClose: () => void;
 }): JSX.Element {
@@ -162,24 +168,25 @@ export function MapPeek(props: {
     const minY = Math.min(...nodes.map((node) => node.y));
     const maxX = Math.max(...nodes.map((node) => node.x + node.width));
     const maxY = Math.max(...nodes.map((node) => node.y + node.height));
-    const next = Math.min(
-      1,
-      Math.max(
-        ZOOM_MIN,
-        Math.min(
-          (box.width - 2 * FIT_PADDING) / Math.max(1, maxX - minX),
-          (box.height - 2 * FIT_PADDING) / Math.max(1, maxY - minY),
-        ),
-      ),
+    const fit = Math.min(
+      (box.width - 2 * FIT_PADDING) / Math.max(1, maxX - minX),
+      (box.height - 2 * FIT_PADDING) / Math.max(1, maxY - minY),
     );
+    const next = Math.min(1, Math.max(FIT_MIN, fit));
     const origin = viewOrigin();
+    // Too big to read whole: the central idea, in the middle.
+    const root = nodes[0];
+    const [centerX, centerY] =
+      fit < FIT_MIN
+        ? [root.x + root.width / 2, root.y + root.height / 2]
+        : [(minX + maxX) / 2, (minY + maxY) / 2];
     // Moving it before it was shown no longer counts: it keeps fitting until
     // the viewer moves the map they can see.
     moved = false;
     batch(() => {
       setZoom(next);
-      setLeft(-next * ((minX + maxX) / 2 - origin.x));
-      setTop(-next * ((minY + maxY) / 2 - origin.y));
+      setLeft(-next * (centerX - origin.x));
+      setTop(-next * (centerY - origin.y));
       setFitted(true);
     });
     // A drag or pinch begun before the fit carries on from the fitted map,
@@ -250,9 +257,27 @@ export function MapPeek(props: {
   onMount(() => {
     transientLayer(panel, {
       trigger: () => props.trigger?.(),
+      returnFocus: () => props.returnFocus?.(),
       close: () => props.onClose(),
     });
     panel.focus({ preventScroll: true });
+    // Tab goes round the peek's own buttons: past them is the map, where Tab
+    // would add an idea to a map the peek has just closed over.
+    makeEventListener(panel, "keydown", (e) => {
+      if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return;
+      const buttons = [...panel.querySelectorAll<HTMLElement>("button")];
+      if (!buttons.length) return;
+      e.preventDefault();
+      const at = buttons.indexOf(document.activeElement as HTMLElement);
+      const step = e.shiftKey ? -1 : 1;
+      const next =
+        at < 0
+          ? e.shiftKey
+            ? buttons.length - 1
+            : 0
+          : (at + step + buttons.length) % buttons.length;
+      buttons[next].focus();
+    });
 
     // The map behind sees none of what happens here: no pan, no context menu,
     // no shortcuts. Native listeners, so they stop the map's own native ones;
@@ -396,12 +421,19 @@ export function MapPeek(props: {
         ref={body}
         class="map-peek-body"
         aria-label={`The ${props.name} map`}
-        aria-busy={!props.view}
+        aria-busy={!props.view && !props.unavailable}
         data-panning={panning() || undefined}
       >
         <Show
           when={props.view}
-          fallback={<div class="map-peek-loading" aria-hidden="true" />}
+          fallback={
+            <Show
+              when={props.unavailable}
+              fallback={<div class="map-peek-loading" aria-hidden="true" />}
+            >
+              <p class="map-peek-empty">This map can't be shown here</p>
+            </Show>
+          }
         >
           <Show
             when={nodeIds().length}
