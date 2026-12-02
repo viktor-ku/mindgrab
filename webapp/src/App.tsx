@@ -3531,6 +3531,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     view: ViewSnapshot;
     focus?: string;
     focusReturn?: ViewSnapshot;
+    // The layout anchors that go with them: inside the focus, and for the
+    // whole map it returns to.
+    anchor?: LayoutAnchor;
+    focusReturnAnchor?: LayoutAnchor;
   }
   const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
   createEffect(
@@ -3561,6 +3565,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       view: snapshotView(),
       focus: focusId(),
       focusReturn,
+      anchor: layoutAnchor(),
+      focusReturnAnchor,
     };
     setMapTrail((trail) => [...trail, step]);
     try {
@@ -3585,6 +3591,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (step.focus && details().has(step.focus)) {
       focusBranch(step.focus);
       focusReturn = step.focusReturn ?? focusReturn;
+      focusReturnAnchor = step.focusReturnAnchor ?? focusReturnAnchor;
+      // The saved view's offsets belong to the layout as it was anchored.
+      setLayoutAnchor(step.anchor);
     }
     restoreView(step.view, false);
     if (!details().has(step.idea)) {
