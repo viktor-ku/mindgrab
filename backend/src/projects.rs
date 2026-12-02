@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
 use uuid::Uuid;
 
 #[derive(FromRow)]
@@ -822,8 +822,9 @@ async fn shared(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result
 /// id, name and share link. A map with none has one row of `None`s.
 type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
 /// The maps each shared map's latest read revision links to, so viewers decode
-/// a revision once rather than on every request.
-pub(crate) type SharedLinks = Mutex<HashMap<Uuid, (i64, Arc<Vec<Uuid>>)>>;
+/// a revision once rather than on every request. Viewers arriving while it is
+/// read wait for that read instead of starting their own.
+pub(crate) type SharedLinks = Mutex<HashMap<Uuid, (i64, Arc<OnceCell<Arc<Vec<Uuid>>>>)>>;
 /// Past this many shared maps, the remembered links start over.
 const MAX_SHARED_LINKS: usize = 10_000;
 async fn linked_maps(
@@ -833,30 +834,38 @@ async fn linked_maps(
     revision: i64,
     view: Vec<u8>,
 ) -> Result<Arc<Vec<Uuid>>> {
-    if let Some((read, linked)) = app.shared_links.lock().unwrap().get(&id)
-        && *read == revision
-    {
-        return Ok(linked.clone());
-    }
-    let permit = app.compute.acquire(owner).await?;
-    let linked = compute::run(&permit, move || {
-        Ok(mindgrab_state::Project::from_snapshot(&view)?
-            .view()?
-            .linked_maps())
+    let cell = {
+        let mut remembered = app.shared_links.lock().unwrap();
+        match remembered.get(&id) {
+            Some((read, cell)) if *read == revision => cell.clone(),
+            _ => {
+                if remembered.len() >= MAX_SHARED_LINKS {
+                    remembered.clear();
+                }
+                let cell = Arc::new(OnceCell::new());
+                remembered.insert(id, (revision, cell.clone()));
+                cell
+            }
+        }
+    };
+    // A failed read leaves the cell empty, and the next viewer tries again.
+    cell.get_or_try_init(|| async move {
+        let permit = app.compute.acquire(owner).await?;
+        let linked = compute::run(&permit, move || {
+            Ok(mindgrab_state::Project::from_snapshot(&view)?
+                .view()?
+                .linked_maps())
+        })
+        .await?;
+        Ok::<_, ApiError>(Arc::new(
+            linked
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect(),
+        ))
     })
-    .await?;
-    let linked: Arc<Vec<Uuid>> = Arc::new(
-        linked
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect(),
-    );
-    let mut remembered = app.shared_links.lock().unwrap();
-    if remembered.len() >= MAX_SHARED_LINKS {
-        remembered.clear();
-    }
-    remembered.insert(id, (revision, linked.clone()));
-    Ok(linked)
+    .await
+    .cloned()
 }
 /// The most maps `listShareLinks` answers for at once.
 const MAX_LISTED_LINKS: usize = 100;

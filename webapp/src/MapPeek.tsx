@@ -19,6 +19,7 @@ import type { MapIdeaLook } from "./map-thumb";
 import {
   layoutMindMap,
   type LinkStyle,
+  type MindMapNode,
   NODE_MIN_HEIGHT,
   type NodeSize,
   nodeDetails,
@@ -63,7 +64,7 @@ export function MapPeek(props: {
   onClose: () => void;
 }): JSX.Element {
   let panel!: HTMLDivElement;
-  let body!: HTMLDivElement;
+  let body!: HTMLElement;
   // Ideas only use their document while being written in, which a peek
   // never does, so an empty one stands in for the map's.
   const standIn = new ProjectDocument("map-peek");
@@ -181,6 +182,9 @@ export function MapPeek(props: {
       setTop(-next * ((minY + maxY) / 2 - origin.y));
       setFitted(true);
     });
+    // A drag or pinch begun before the fit carries on from the fitted map,
+    // not from where it was, so the map does not jump.
+    if (gesture) startGesture();
   });
 
   // Zooms to `next` around a point given from the body's middle, which
@@ -388,10 +392,9 @@ export function MapPeek(props: {
           </button>
         </div>
       </div>
-      <div
+      <section
         ref={body}
         class="map-peek-body"
-        role="img"
         aria-label={`The ${props.name} map`}
         aria-busy={!props.view}
         data-panning={panning() || undefined}
@@ -404,6 +407,11 @@ export function MapPeek(props: {
             when={nodeIds().length}
             fallback={<p class="map-peek-empty">This map is empty</p>}
           >
+            {/* What the drawing shows, for screen readers: its ideas as a
+                nested list. */}
+            <ul class="sr-only">
+              <For each={forest()}>{(node) => <IdeaItem node={node} />}</For>
+            </ul>
             {/* Inert: nothing in it takes focus or a press, so every press
                 lands on the body and pans. */}
             <div
@@ -458,7 +466,23 @@ export function MapPeek(props: {
             </div>
           </Show>
         </Show>
-      </div>
+      </section>
     </div>
+  );
+}
+
+// One idea in the list screen readers read, with the ideas under it.
+function IdeaItem(props: { node: MindMapNode }) {
+  return (
+    <li>
+      {props.node.text || "New idea"}
+      <Show when={props.node.next?.length}>
+        <ul>
+          <For each={props.node.next}>
+            {(child) => <IdeaItem node={child} />}
+          </For>
+        </ul>
+      </Show>
+    </li>
   );
 }
