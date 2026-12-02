@@ -2517,3 +2517,81 @@ kbd {
 .image-preview[data-transparent] img {
   box-shadow: none;
 }
+
+/* Map ideas: an idea that stands for another map. Its text comes first, the
+   linked map's name under it, and the map's shape on the right. */
+.map-idea .map-node-card {
+  gap: 0.85rem;
+  padding-right: 0.4rem;
+}
+.map-idea.map-node-root .map-node-card {
+  padding-right: 0.5rem;
+}
+.map-idea-label {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.map-idea-label [data-idea-text] {
+  font-weight: 500;
+}
+.map-node-root .map-idea-label [data-idea-text] {
+  font-weight: 600;
+}
+.map-idea-subtitle {
+  font-size: 0.72rem;
+  font-weight: 400;
+  opacity: 0.66;
+  letter-spacing: 0;
+}
+.map-node-root .map-idea-subtitle {
+  font-size: 0.75rem;
+}
+.map-idea-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 3rem;
+  height: 2.2rem;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.map-node-root .map-idea-thumb {
+  width: 3.4rem;
+  height: 2.5rem;
+}
+.map-idea-thumb .map-thumb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.map-idea-thumb-veiled {
+  opacity: 0.3;
+}
+.map-idea-lock {
+  position: relative;
+  width: 1rem;
+  height: 1rem;
+}
+.map-idea-thumb[data-kind="loading"] {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+/* A map that was deleted or can't be reached: a dashed sticker, lying flat. */
+.map-idea[data-map-link="missing"] .map-node-card {
+  border: 1.5px dashed light-dark(#cbd0d8, #4a505c) !important;
+  box-shadow: none;
+}
+.map-idea[data-map-link="missing"] .map-node-card::before,
+.map-idea[data-map-link="missing"] .map-node-card::after {
+  content: none;
+}
+.map-idea[data-map-link="missing"] .map-idea-subtitle {
+  color: light-dark(#c10007, #ff8a8f);
+  opacity: 1;
+}
+.map-idea-thumb[data-kind="missing"] {
+  color: light-dark(#c10007, #ff8a8f);
+  background: light-dark(#fff1f2, rgb(255 100 110 / 0.1));
+}

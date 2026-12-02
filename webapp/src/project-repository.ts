@@ -228,7 +228,11 @@ function openDatabase(
 }
 
 // Reads a project without creating, hydrating, or writing its database.
-async function readStoredName(name: string, id: string, timeoutMs: number) {
+async function readStoredView(
+  name: string,
+  id: string,
+  timeoutMs: number,
+): Promise<DocumentView | undefined> {
   const db = await openDatabase(name, timeoutMs);
   if (!db) return;
   try {
@@ -238,7 +242,7 @@ async function readStoredName(name: string, id: string, timeoutMs: number) {
     const doc = openProjectDocument(id, updates);
     const state = readProject(doc);
     doc.destroy();
-    return state.status === "ready" ? { name: state.view.name } : undefined;
+    return state.status === "ready" ? state.view : undefined;
   } catch {
     return;
   } finally {
@@ -1157,6 +1161,21 @@ export class ProjectRepository {
     return handle;
   }
 
+  // What a map holds, to show it inside another map: from the live document
+  // when this tab has it open, otherwise from what is stored, without opening
+  // a session. Undefined when neither has it, such as a map kept only in the
+  // cloud.
+  async readView(id: string): Promise<DocumentView | undefined> {
+    this.#assertOpen();
+    const record = this.#sessions.get(id);
+    if (record) {
+      const session = await record.session.catch(() => undefined);
+      const state = session && readProject(session.doc);
+      if (state?.status === "ready") return state.view;
+    }
+    return readStoredView(this.names.project(id), id, this.#timeoutMs);
+  }
+
   // Also registers stored documents whose catalog write was interrupted.
   async list({ includeClaims = false } = {}): Promise<CatalogEntry[]> {
     this.#assertOpen();
@@ -1580,7 +1599,7 @@ export class ProjectRepository {
       (await this.#catalog.preference(pendingImportKey(id)))
     )
       return;
-    const stored = await readStoredName(
+    const stored = await readStoredView(
       this.names.project(id),
       id,
       this.#timeoutMs,

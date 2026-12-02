@@ -296,3 +296,27 @@ export const ShieldIcon = (props: IconProps) => (
     <path d="M10 2.75 4.5 5v4.5c0 3.6 2.3 6.5 5.5 7.75 3.2-1.25 5.5-4.15 5.5-7.75V5L10 2.75Z" />
   </Icon>
 );
+
+// An eye: looking inside a linked map without opening it.
+export const EyeIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5Z" />
+    <circle cx="10" cy="10" r="2.25" />
+  </Icon>
+);
+
+// A small map in a frame with an arrow out: open the linked map.
+export const OpenMapIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M10.5 3.5h-6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6" />
+    <path d="M13 3.5h3.5V7M16.5 3.5 10 10" />
+  </Icon>
+);
+
+// Two chain links: an idea that stands for another map.
+export const LinkIcon = (props: IconProps) => (
+  <Icon class={props.class}>
+    <path d="M8.5 11.5a3 3 0 0 0 4.24 0l2.83-2.83a3 3 0 0 0-4.24-4.24L10.5 5.26" />
+    <path d="M11.5 8.5a3 3 0 0 0-4.24 0l-2.83 2.83a3 3 0 0 0 4.24 4.24l.83-.83" />
+  </Icon>
+);

@@ -203,6 +203,8 @@ import {
 import { StylePanel } from "./StylePanel";
 import type { ColorScope } from "./StylePanel";
 import { press } from "./press";
+import { MapIdeaThumb, mapIdeaSubtitle } from "./map-thumb";
+import type { MapIdeaLook } from "./map-thumb";
 
 const ARROW_DIRECTIONS: ReadonlyMap<string, "left" | "right" | "up" | "down"> =
   new Map([
@@ -398,6 +400,8 @@ export function Node(props: {
   note: boolean;
   descendants: number;
   collapsed: boolean;
+  // Set when the idea stands for another map: how that map shows on it.
+  map?: MapIdeaLook;
   onToggleCollapse: () => void;
   onSize: (size: NodeSize) => void;
   onSelect: () => void;
@@ -409,6 +413,8 @@ export function Node(props: {
 }) {
   let container!: HTMLDivElement;
   const look = () => nodeLook(props.color, props.root);
+  const subtitle = () =>
+    props.map && mapIdeaSubtitle(props.map, props.text || "New idea");
   onMount(() => {
     const observer = new ResizeObserver(([entry]) => {
       // Layout sizes stay in canvas units even when the viewport is zoomed.
@@ -424,11 +430,14 @@ export function Node(props: {
     // biome-ignore lint/a11y/noStaticElementInteractions: The wrapper handles pointer dragging and bubbled clicks from its button.
     <div
       ref={container}
-      class="map-node cursor-pointer select-none absolute w-max max-w-56 leading-6"
+      class="map-node cursor-pointer select-none absolute w-max leading-6"
       classList={{
         "map-node-dragging": props.dragging,
         "map-node-root": props.root,
+        "max-w-56": !props.map,
+        "max-w-72 map-idea": !!props.map,
       }}
+      data-map-link={props.map?.kind}
       data-no-pan
       data-node-id={props.id}
       data-selected={props.selected}
@@ -478,14 +487,23 @@ export function Node(props: {
                 props.descendants && !props.readOnly ? "Alt+G" : undefined
               }
               // Image export finds an idea's text by this.
-              data-idea-text
+              data-idea-text={props.map ? undefined : ""}
               class={`min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-left cursor-pointer ${
                 props.readOnly
                   ? "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
                   : "outline-none"
               }`}
             >
-              {props.text || "New idea"}
+              <Show when={props.map} fallback={props.text || "New idea"}>
+                <span class="map-idea-label">
+                  <span data-idea-text>{props.text || "New idea"}</span>
+                  <Show when={subtitle()}>
+                    {(name) => (
+                      <small class="map-idea-subtitle">{name()}</small>
+                    )}
+                  </Show>
+                </span>
+              </Show>
             </button>
           }
         >
@@ -533,6 +551,7 @@ export function Node(props: {
             +{props.descendants} {props.descendants === 1 ? "idea" : "ideas"}
           </button>
         </Show>
+        <Show when={props.map}>{(look) => <MapIdeaThumb look={look()} />}</Show>
       </div>
     </div>
   );
