@@ -90,6 +90,14 @@ export function ShareDialog(props: {
     queryKey: linkedKey(),
     enabled: props.open && available() && linkedIds().length > 0,
     queryFn: ({ queryKey: [, , ids], signal }) => api().shareLinks(ids, signal),
+    // A map made moments ago reaches the cloud on the next sync, and can be
+    // shared from here once it has.
+    refetchInterval: (query) =>
+      query.state.data &&
+      query.state.data.size < linkedIds().length &&
+      props.open
+        ? 10_000
+        : false,
     retry: false,
     gcTime: 0,
   }));

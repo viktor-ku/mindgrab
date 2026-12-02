@@ -258,6 +258,8 @@ export function SharedProject(props: { token: string }) {
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         sharedMapShape(map.token, signal),
       enabled: !revoked(),
+      // The owner may change a linked map while it is watched.
+      refetchInterval: 60_000,
       refetchOnWindowFocus: true,
     })),
   }));

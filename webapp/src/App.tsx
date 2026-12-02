@@ -212,7 +212,7 @@ import { MapIdeaThumb, mapIdeaSubtitle, mapShape } from "./map-thumb";
 import { LinkMapPicker } from "./LinkMapPicker";
 import { clipName } from "./link-map-picker";
 import type { LinkMapChoice } from "./LinkMapPicker";
-import { MapPeek } from "./MapPeek";
+import { MapPeek, PEEK_SHEET_BELOW } from "./MapPeek";
 import type { MapIdeaLook } from "./map-thumb";
 
 const ARROW_DIRECTIONS: ReadonlyMap<string, "left" | "right" | "up" | "down"> =
@@ -618,6 +618,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   const queryClient = useQueryClient();
   const auth = new AuthSession(deployment, queryClient);
   const [account, setAccount] = createSignal(auth.state);
+  // The signed-in user's id, as a plain accessor for props (see pickerMaps).
+  const signedInId = () =>
+    account().status === "authenticated" ? account().user?.id : undefined;
   let activeUserId = auth.state.user?.id;
   let repository = new ProjectRepository({
     deployment,
@@ -1183,9 +1186,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       void queryClient.invalidateQueries({
         queryKey: catalogKey(owner.names.catalog),
       });
-      // A linked map renamed, deleted or changed elsewhere.
+      // A linked map renamed, deleted or changed elsewhere, also while the
+      // picker lists the maps.
       void queryClient.invalidateQueries({
         queryKey: ["map-looks", owner.names.catalog],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["map-choices", owner.names.catalog],
       });
     });
     void queryClient.invalidateQueries({
@@ -3520,6 +3527,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     name: string;
     idea: string;
     to: string;
+    toName: string;
     owner: ProjectRepository;
     // The view and branch focus to come back to, and the view leaving that
     // focus returns to.
@@ -3552,6 +3560,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       idea,
       to: map,
       owner,
+      toName: mapName(map),
       view: snapshotView(),
       focus: focusId(),
       focusReturn,
@@ -3583,7 +3592,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     restoreView(step.view, false);
     if (!details().has(step.idea)) {
       showNotice({
-        message: `The idea that opened “${truncate(step.name, 30)}” is gone`,
+        message: `The idea you opened “${truncate(step.toName, 30)}” from is gone`,
       });
       return;
     }
@@ -3664,6 +3673,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     revealNode(idea);
     keepInView(idea);
     setPeek({ idea, map });
+    // On a phone the peek is a sheet along the bottom; the idea moves up
+    // clear of it where there is room.
+    const anchor = peekAnchor();
+    if (anchor && window.innerWidth < PEEK_SHEET_BELOW) {
+      const sheetTop =
+        window.innerHeight - 8 - Math.min(416, 0.65 * window.innerHeight);
+      const over = anchor.bottom + 12 - sheetTop;
+      if (over > 0 && anchor.top - over >= 8)
+        moveView({ left: left(), top: top() - over });
+    }
     track("map_idea_peeked");
   }
   // A peek belongs to its idea and to the map it was opened over.
@@ -3673,8 +3692,25 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       current &&
       (!positionedNodes().has(current.idea) ||
         view().map(current.idea) !== current.map)
-    )
+    ) {
       setPeek(undefined);
+      // Closed from elsewhere (another tab, undo): the keys go back to the map.
+      if (document.activeElement?.closest(".map-peek"))
+        canvas.focus({ preventScroll: true });
+    }
+  });
+  // Off screen, its idea leaves nothing for the peek to stand beside.
+  createEffect(() => {
+    const anchor = peekAnchor();
+    canvasSize();
+    if (
+      anchor &&
+      (anchor.bottom < 0 ||
+        anchor.right < 0 ||
+        anchor.top > window.innerHeight ||
+        anchor.left > window.innerWidth)
+    )
+      untrack(() => setPeek(undefined));
   });
   createEffect(
     on(
@@ -3686,6 +3722,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
 
   // Linking: the picker chooses the map an idea stands for, or copies one in.
   const [linking, setLinking] = createSignal<string>();
+  // Choosing another map for a map idea starts from every map, the linked
+  // one marked, rather than from a new map named like the idea; a link to a
+  // map that isn't here starts from the idea's text, as for a plain idea.
+  const pickerQuery = () => {
+    const idea = linking() ?? "";
+    const map = view().map(idea);
+    return map && mapLook(map).kind !== "missing" ? "" : view().text(idea);
+  };
+  // Plain accessors, not expressions in the props: Solid wraps a conditional
+  // prop in a memo that each read outside a root would leak.
+  const pickerMaps = () =>
+    choicesQuery.isPlaceholderData ? undefined : choicesQuery.data;
   const choicesQuery = createQuery(() => {
     const owner = activeOwner();
     const current = doc().id;
@@ -3872,12 +3920,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     },
     onSuccess: ({ idea, map, name, owner, from, before }) => {
       // Linked only where it was asked for, and not over a link made since.
-      if (
-        owner !== activeOwner() ||
-        doc().id !== from ||
-        view().map(idea) !== before
-      )
+      if (owner !== activeOwner()) return;
+      if (doc().id !== from || !details().has(idea)) {
+        showNotice({ message: `Made the map “${truncate(name, 30)}”` });
         return;
+      }
+      if (view().map(idea) !== before) {
+        showNotice({
+          message: `Made the map “${truncate(name, 30)}”; “${truncate(nodeLabel(idea), 30)}” was linked elsewhere meanwhile, so it stays as it is`,
+        });
+        return;
+      }
       linkMap(idea, map, name);
     },
     onError: (error) =>
@@ -5828,9 +5881,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         open={showShare()}
         onClose={() => setShowShare(false)}
         projectId={doc().id}
-        ownerId={
-          account().status === "authenticated" ? account().user?.id : undefined
-        }
+        ownerId={signedInId()}
         cloud={saving().cloud}
         // Maps this one links that still exist; a viewer sees the unshared
         // ones as private.
@@ -6952,12 +7003,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       </Show>
       <LinkMapPicker
         open={!!linking()}
-        // Choosing another map for a map idea starts from every map, the
-        // linked one marked, rather than from a new map named like the idea.
-        initialQuery={
-          view().map(linking() ?? "") ? "" : view().text(linking() ?? "")
-        }
-        maps={choicesQuery.isPlaceholderData ? undefined : choicesQuery.data}
+        initialQuery={pickerQuery()}
+        maps={pickerMaps()}
         current={view().map(linking() ?? "")}
         onLink={(map, name) => {
           const idea = finishLinking();
@@ -6969,7 +7016,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         }}
         onCreate={(name) => {
           const idea = finishLinking();
-          if (idea && details().has(idea) && !createMapMutation.isPending)
+          // Another idea's new map may still be on its way; this one is
+          // made too. The same idea's is not made twice.
+          if (
+            idea &&
+            details().has(idea) &&
+            !(
+              createMapMutation.isPending &&
+              createMapMutation.variables?.idea === idea
+            )
+          )
             createMapMutation.mutate({ idea, name });
         }}
         onClose={finishLinking}

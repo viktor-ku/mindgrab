@@ -54,7 +54,7 @@ export function MapPeek(props: {
   name: string;
   // Undefined while the map loads.
   view: DocumentView | undefined;
-  // The map could not be read.
+  // The map could not be read, so there is nothing to open either.
   unavailable?: boolean;
   // The map idea's rect on screen; the peek stands beside it.
   anchor: { left: number; top: number; right: number; bottom: number };
@@ -287,6 +287,24 @@ export function MapPeek(props: {
     // the peek's buttons press on mousedown and click, which pass.
     for (const type of ["pointerdown", "keydown", "dblclick"] as const)
       makeEventListener(panel, type, (e) => e.stopPropagation());
+    // The map idea's own shortcuts still work here: Ctrl/Cmd+Enter opens the
+    // map, Alt+P closes the peek.
+    makeEventListener(panel, "keydown", (e) => {
+      if (e.isComposing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key === "Enter") {
+        e.preventDefault();
+        if (!props.unavailable) props.onOpen();
+      } else if (
+        e.altKey &&
+        !mod &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === "p" || e.code === "KeyP")
+      ) {
+        e.preventDefault();
+        props.onClose();
+      }
+    });
     makeEventListener(panel, "contextmenu", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -405,6 +423,7 @@ export function MapPeek(props: {
           <button
             type="button"
             class="map-peek-open"
+            disabled={props.unavailable}
             {...press(() => props.onOpen())}
           >
             Open

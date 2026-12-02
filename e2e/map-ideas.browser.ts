@@ -473,6 +473,14 @@ test("a peek shows the map view only, follows its idea, and Esc or a press outsi
   await page.keyboard.press("Escape");
   await peekPanel().waitFor({ state: "detached" });
 
+  // Its own shortcut works from inside it: Alt+P closes it again.
+  await node(idea).click();
+  await page.keyboard.press("Alt+p");
+  await peekPanel().waitFor();
+  expect(await focused()).toBe("Recipes, view only");
+  await page.keyboard.press("Alt+p");
+  await peekPanel().waitFor({ state: "detached" });
+
   // Open in the peek opens the map.
   await node(idea).click();
   await page.keyboard.press("Alt+p");
