@@ -121,25 +121,29 @@ export function ShareDialog(props: {
   const shareLinked = createMutation(() => ({
     mutationKey: ["share-link", "linked", props.projectId],
     // Every request settles before the list is read again, so a map shared
-    // while another failed is not still shown as private.
+    // while another failed is not still shown as private. The account and
+    // the linked maps are the ones it began with, whatever changes meanwhile.
     mutationFn: async (ids: string[]) => {
-      const results = await Promise.allSettled(
-        ids.map(async (id) => {
-          const token = await api().setShareLink(
-            id,
-            true,
-            new AbortController().signal,
-          );
-          queryClient.setQueryData(
-            ["share-link", props.ownerId ?? null, id],
-            token,
-          );
-        }),
-      );
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
+      const owner = props.ownerId ?? null;
+      const client = api();
+      const scope = linkedKey();
+      try {
+        const results = await Promise.allSettled(
+          ids.map(async (id) => {
+            const token = await client.setShareLink(
+              id,
+              true,
+              new AbortController().signal,
+            );
+            queryClient.setQueryData(["share-link", owner, id], token);
+          }),
+        );
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      } finally {
+        await queryClient.invalidateQueries({ queryKey: scope });
+      }
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: linkedKey() }),
   }));
   createEffect(
     on(

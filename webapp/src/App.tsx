@@ -3909,8 +3909,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     });
     track("map_idea_copied");
   }
+  // Every new map still on its way, not only the latest, is known by this.
+  const CREATE_LINKED_KEY = ["project", "create-linked"];
   const createMapMutation = createMutation(() => ({
-    mutationKey: ["project", "create-linked"],
+    mutationKey: CREATE_LINKED_KEY,
     mutationFn: async ({ idea, name }: { idea: string; name: string }) => {
       const owner = activeOwner();
       // Where it was asked for: the map, and what the idea linked to then.
@@ -7034,10 +7036,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           if (
             idea &&
             details().has(idea) &&
-            !(
-              createMapMutation.isPending &&
-              createMapMutation.variables?.idea === idea
-            )
+            !queryClient
+              .getMutationCache()
+              .findAll({ mutationKey: CREATE_LINKED_KEY, status: "pending" })
+              .some(
+                (mutation) =>
+                  (mutation.state.variables as { idea?: string } | undefined)
+                    ?.idea === idea,
+              )
           )
             createMapMutation.mutate({ idea, name });
         }}
