@@ -294,6 +294,7 @@ export function isPristineSeed(
     (root.color === DEFAULT_NODE_COLOR ||
       root.color === EARLIER_DEFAULT_NODE_COLOR) &&
     !root.position &&
+    !root.map &&
     root.children.length === 0
   );
 }

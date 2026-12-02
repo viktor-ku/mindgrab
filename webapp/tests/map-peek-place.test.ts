@@ -49,3 +49,12 @@ test("becomes a bottom sheet on phones", () => {
     kind: "sheet",
   });
 });
+
+test("stays inside the window when the idea is out past its edge", () => {
+  const window = { width: 800, height: 900 };
+  const place = placePeek(rect(1200, 400), window);
+  expect(place.kind).toBe("card");
+  if (place.kind !== "card") return;
+  expect(place.left).toBeGreaterThanOrEqual(12);
+  expect(place.left + place.width).toBeLessThanOrEqual(window.width - 12);
+});

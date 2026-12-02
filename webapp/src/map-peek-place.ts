@@ -38,10 +38,11 @@ export function placePeek(
   const roomBottom = window.height - (tall ? BARS : EDGE);
   const width = Math.min(PEEK_WIDTH, window.width - 2 * EDGE);
   const height = Math.max(0, Math.min(PEEK_HEIGHT, roomBottom - roomTop));
+  // Kept inside the window, also for an idea out past its edge.
   const card = (left: number, top: number): PeekPlace => ({
     kind: "card",
-    left: Math.round(left),
-    top: Math.round(top),
+    left: Math.round(clamp(left, EDGE, window.width - EDGE - width)),
+    top: Math.round(clamp(top, roomTop, roomBottom - height)),
     width,
     height,
   });

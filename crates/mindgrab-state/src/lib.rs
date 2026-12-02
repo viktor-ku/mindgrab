@@ -1119,11 +1119,18 @@ const GAP: &str = "gap";
 const MAP: &str = "map";
 
 /// A map's id: a lowercase UUID, as the app makes them.
+/// A map id is a lowercase RFC 9562 UUID, the same rule the webapp's
+/// `isProjectId` applies, so every link a map keeps survives copies and
+/// backups.
 fn validate_map_id(map: &str) -> Result<()> {
     let bytes = map.as_bytes();
     let valid = bytes.len() == 36
         && bytes.iter().enumerate().all(|(index, byte)| match index {
             8 | 13 | 18 | 23 => *byte == b'-',
+            // The version, 1 to 8.
+            14 => (b'1'..=b'8').contains(byte),
+            // The variant.
+            19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
             _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(byte),
         });
     if valid {

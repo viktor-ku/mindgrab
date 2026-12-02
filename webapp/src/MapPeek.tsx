@@ -8,6 +8,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
 } from "solid-js";
 import { makeEventListener } from "@solid-primitives/event-listener";
 import { Node } from "./App";
@@ -148,8 +149,9 @@ export function MapPeek(props: {
     const nodes = layout().nodes;
     const sizes = nodeSizes();
     const box = bodySize();
+    // Moving a map not yet shown, while it loads, still lets it fit once.
     if (
-      moved ||
+      (moved && untrack(fitted)) ||
       !box.width ||
       !nodes.length ||
       !nodes.every((node) => sizes.has(node.id))

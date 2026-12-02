@@ -1859,6 +1859,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           note: view().note(root.id),
           color: root.color ?? DEFAULT_NODE_COLOR,
           ...(root.position && { position: root.position }),
+          ...(root.map && { map: root.map }),
           children: [],
         },
       ],
@@ -3095,6 +3096,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           collapsedIds().has(id),
           details().get(id)?.descendants ?? 0,
           !!view().note(id).trim(),
+          // A map idea's card changes with the map it stands for. (The memo
+          // first runs with the dialog closed, before mapLook is defined.)
+          (() => {
+            const map = view().map(id);
+            return map ? mapLook(map) : null;
+          })(),
         ];
       }),
     ]);
@@ -3536,7 +3543,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   async function backAlongTrail() {
     const step = mapTrail().at(-1);
     if (!step || openMutation.isPending) return;
-    setMapTrail((trail) => trail.slice(0, -1));
+    // The step stays until its map is open, so a failed open can be tried
+    // again; the trail drops it once the map it led to is left.
     try {
       await openMutation.mutateAsync({ id: step.from, owner: step.owner });
     } catch {
@@ -3699,7 +3707,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Copies a map's ideas in under an idea: the ideas under its central idea,
   // then any other central ideas with theirs. Unlinks the idea in the same
   // step when it stood for that map.
-  async function copyMapInto(idea: string, map: string) {
+  async function copyMapInto(
+    idea: string,
+    map: string,
+    { turn = false }: { turn?: boolean } = {},
+  ) {
     const owner = activeOwner();
     const stored = await queryClient.fetchQuery({
       queryKey: ["map-view", owner.names.catalog, map],
@@ -3708,6 +3720,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       gcTime: 0,
     });
     if (!details().has(idea)) return;
+    // Turning a map idea into a copy twice copies once: the second finds it
+    // no longer stands for that map.
+    if (turn && view().map(idea) !== map) return;
     if (!stored) {
       showNotice({ message: "That map can't be read from here." });
       return;
@@ -6946,7 +6961,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                             title="Its ideas become children here"
                             disabled={mapLook(map()).kind === "missing"}
                             {...press(
-                              run(() => void copyMapInto(nodeId(), map())),
+                              run(
+                                () =>
+                                  void copyMapInto(nodeId(), map(), {
+                                    turn: true,
+                                  }),
+                              ),
                             )}
                           >
                             Turn into a copy

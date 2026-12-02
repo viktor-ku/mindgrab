@@ -108,8 +108,10 @@ export function ShareDialog(props: {
   const privateCount = () => unshared().shareable.length + unshared().elsewhere;
   const shareLinked = createMutation(() => ({
     mutationKey: ["share-link", "linked", props.projectId],
-    mutationFn: (ids: string[]) =>
-      Promise.all(
+    // Every request settles before the list is read again, so a map shared
+    // while another failed is not still shown as private.
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(
         ids.map(async (id) => {
           const token = await api().setShareLink(
             id,
@@ -121,7 +123,10 @@ export function ShareDialog(props: {
             token,
           );
         }),
-      ),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    },
     onSettled: () => queryClient.invalidateQueries({ queryKey: linkedKey() }),
   }));
   createEffect(
@@ -255,6 +260,21 @@ export function ShareDialog(props: {
             Turning the link off stops it working. Turning it on again creates a
             new link.
           </p>
+          <Show when={linkedLinks.isError}>
+            <div class="mt-4 rounded-md bg-stone-100 p-3 text-sm leading-6 text-stone-600">
+              <p role="alert">
+                Couldn’t check whether the maps this one links are shared.
+              </p>
+              <button
+                type="button"
+                class="map-control outlined mt-2"
+                disabled={linkedLinks.isFetching}
+                {...press(() => void linkedLinks.refetch())}
+              >
+                Retry
+              </button>
+            </div>
+          </Show>
           <Show when={privateCount()}>
             {(count) => (
               <div class="mt-4 rounded-md bg-stone-100 p-3 text-sm leading-6 text-stone-600">

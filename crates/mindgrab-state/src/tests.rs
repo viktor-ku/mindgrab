@@ -1177,6 +1177,10 @@ fn map_links_must_be_map_ids() {
         "0B7F4C2E-9A51-4D3C-8E6F-1A2B3C4D5E6F",
         "0b7f4c2e-9a51-4d3c-8e6f-1a2b3c4d5e6",
         "0b7f4c2e+9a51-4d3c-8e6f-1a2b3c4d5e6f",
+        // Not a UUID version or variant the webapp makes or accepts.
+        "00000000-0000-0000-0000-000000000000",
+        "0b7f4c2e-9a51-9d3c-8e6f-1a2b3c4d5e6f",
+        "0b7f4c2e-9a51-4d3c-0e6f-1a2b3c4d5e6f",
     ] {
         assert!(
             project

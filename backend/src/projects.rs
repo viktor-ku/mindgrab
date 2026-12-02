@@ -818,6 +818,9 @@ async fn shared(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result
     value["linkStyle"] = json!(style);
     Ok(Json(value).into_response())
 }
+/// The shared map's revision, then one of its linked maps a viewer may follow:
+/// id, name and share link. A map with none has one row of `None`s.
+type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
 /// The most maps `listShareLinks` answers for at once.
 const MAX_LISTED_LINKS: usize = 100;
 /// The maps a shared map's ideas link to that its viewers may follow: the
@@ -837,27 +840,39 @@ async fn shared_maps(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> R
         token: String,
     }
     let args: Args = parse(headers, body)?;
-    let project = shared_view(app, &args.token).await?;
-    let view = project.view.ok_or_else(ApiError::unavailable)?;
-    let linked = {
-        let permit = app.compute.acquire(project.owner_id).await?;
-        compute::run(&permit, move || {
-            Ok(mindgrab_state::Project::from_snapshot(&view)?
-                .view()?
-                .linked_maps())
-        })
-        .await?
-    };
-    let linked: Vec<Uuid> = linked
-        .iter()
-        .filter_map(|id| Uuid::parse_str(id).ok())
-        .collect();
-    let rows: Vec<(Uuid, Option<String>, String)> = if linked.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_as("SELECT id,name,share_token FROM mindgrab_loro.projects WHERE id=ANY($1) AND owner_id=$2 AND share_token IS NOT NULL AND NOT deleted AND snapshot IS NOT NULL ORDER BY id").bind(&linked).bind(project.owner_id).fetch_all(&app.pool).await?
-    };
-    Ok(Json(json!({"maps":rows.into_iter().map(|(id,name,token)|json!({"projectId":id,"name":name,"token":token})).collect::<Vec<_>>()})).into_response())
+    for _ in 0..SHARE_ATTEMPTS {
+        let project = shared_view(app, &args.token).await?;
+        let view = project.view.ok_or_else(ApiError::unavailable)?;
+        let linked = {
+            let permit = app.compute.acquire(project.owner_id).await?;
+            compute::run(&permit, move || {
+                Ok(mindgrab_state::Project::from_snapshot(&view)?
+                    .view()?
+                    .linked_maps())
+            })
+            .await?
+        };
+        let linked: Vec<Uuid> = linked
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        // The links are read again, with the shared map's own link, in one
+        // statement: a link turned off while the copy was read gives nothing
+        // away, and a revision saved meanwhile is read again.
+        let rows: Vec<LinkedRow> = sqlx::query_as("SELECT s.revision,t.id,t.name,t.share_token FROM mindgrab_loro.projects s LEFT JOIN mindgrab_loro.projects t ON t.id=ANY($1) AND t.owner_id=s.owner_id AND t.share_token IS NOT NULL AND NOT t.deleted AND t.snapshot IS NOT NULL WHERE s.id=$2 AND s.share_token=$3 AND NOT s.deleted AND s.snapshot IS NOT NULL ORDER BY t.id").bind(&linked).bind(project.id).bind(&args.token).fetch_all(&app.pool).await?;
+        let revision = rows.first().ok_or_else(ApiError::missing)?.0;
+        if revision != project.revision {
+            continue;
+        }
+        let maps: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(_, id, name, token)| {
+                Some(json!({"projectId":id?,"name":name,"token":token?}))
+            })
+            .collect();
+        return Ok(Json(json!({ "maps": maps })).into_response());
+    }
+    Err(ApiError::busy())
 }
 /// Read-only revision notifications for a shared project. The link itself is
 /// the credential, so the socket closes as soon as it is revoked.
