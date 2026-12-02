@@ -140,6 +140,9 @@ impl Project {
             if let Some(space) = node.end_gap {
                 meta.insert(END_GAP, space)?;
             }
+            if let Some(map) = &node.map {
+                meta.insert(MAP, map.as_str())?;
+            }
         }
         doc.commit();
         let bytes = doc.export(ExportMode::Snapshot)?;
@@ -551,6 +554,21 @@ impl Project {
                 self.set_gap(node, GAP, gap.unwrap_or(0.0))?;
                 self.set_gap(node, END_GAP, end_gap.unwrap_or(0.0))?;
             }
+            Command::SetMap { id, map } => {
+                let node = self.node(&id)?;
+                let meta = tree.get_meta(node)?;
+                if self.map_link(node)? != map {
+                    match map {
+                        Some(map) => {
+                            validate_map_id(&map)?;
+                            meta.insert(MAP, map)?;
+                        }
+                        None => {
+                            meta.delete(MAP)?;
+                        }
+                    }
+                }
+            }
             Command::ForgetLegacyPreferences => {
                 origin = "preferences";
                 let meta = self.doc.get_map("project");
@@ -674,6 +692,7 @@ impl Project {
             pending.extend(children.iter().rev().map(|child| (*child, depth + 1)));
             let note = self.note_data(id)?;
             let (gap, end_gap) = self.gaps(id)?;
+            let map = self.map_link(id)?;
             nodes.push(Node {
                 id: stable,
                 parent: tree
@@ -688,6 +707,7 @@ impl Project {
                 position,
                 gap,
                 end_gap,
+                map,
                 depth,
             });
         }
@@ -760,7 +780,7 @@ impl Project {
             .as_object()
             .ok_or_else(|| StateError::Invalid("Expected node metadata".into()))?;
         if fields.keys().any(|key| {
-            !["id", "text", "note", "color", "position", GAP, END_GAP].contains(&key.as_str())
+            !["id", "text", "note", "color", "position", GAP, END_GAP, MAP].contains(&key.as_str())
         }) {
             return invalid("Unexpected node metadata");
         }
@@ -778,7 +798,20 @@ impl Project {
             validate_position(position)?;
         }
         self.gaps(id)?;
+        self.map_link(id)?;
         Ok((text, color, position))
+    }
+
+    /// The map a node links to, if it is a map idea.
+    fn map_link(&self, id: TreeID) -> Result<Option<String>> {
+        match self.tree().get_meta(id)?.get(MAP) {
+            None => Ok(None),
+            Some(ValueOrContainer::Value(loro::LoroValue::String(map))) => {
+                validate_map_id(&map)?;
+                Ok(Some(map.to_string()))
+            }
+            Some(_) => invalid("Expected a map id"),
+        }
     }
 
     /// A node's gap above it and its end gap, each absent when there is none.
@@ -1083,6 +1116,22 @@ fn validate_text(text: &str) -> Result<()> {
     }
 }
 const GAP: &str = "gap";
+const MAP: &str = "map";
+
+/// A map's id: a lowercase UUID, as the app makes them.
+fn validate_map_id(map: &str) -> Result<()> {
+    let bytes = map.as_bytes();
+    let valid = bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(byte),
+        });
+    if valid {
+        Ok(())
+    } else {
+        invalid("Invalid map id")
+    }
+}
 const END_GAP: &str = "endGap";
 /// Gaps this small are rounding left over from filling one, not space.
 const MIN_GAP: f64 = 1e-6;

@@ -1111,3 +1111,103 @@ fn heads_hold_through_hundreds_of_rounds_of_two_replicas_editing_apart() {
         assert_eq!(replica.view().unwrap(), left.view().unwrap());
     }
 }
+
+fn map_of(project: &Project, id: &str) -> Option<String> {
+    project
+        .view()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|node| node.id == id)
+        .unwrap()
+        .map
+}
+
+const LINKED: &str = "0b7f4c2e-9a51-4d3c-8e6f-1a2b3c4d5e6f";
+
+#[test]
+fn ideas_link_to_maps_and_unlink() {
+    let mut project = Project::new("Spring launch").unwrap();
+    let root = create(&mut project, None, "root");
+    let idea = create(&mut project, Some(&root), "Launch checklist");
+    assert_eq!(map_of(&project, &idea), None);
+    let linked = project
+        .apply(Command::SetMap {
+            id: idea.clone(),
+            map: Some(LINKED.into()),
+        })
+        .unwrap();
+    assert!(linked.changed);
+    assert_eq!(map_of(&project, &idea).as_deref(), Some(LINKED));
+    // Linking again to the same map changes nothing.
+    let again = project
+        .apply(Command::SetMap {
+            id: idea.clone(),
+            map: Some(LINKED.into()),
+        })
+        .unwrap();
+    assert!(!again.changed);
+    // It survives a snapshot, a share snapshot and a merge.
+    let copy = Project::from_snapshot(&project.snapshot().unwrap()).unwrap();
+    assert_eq!(map_of(&copy, &idea).as_deref(), Some(LINKED));
+    let shared = Project::from_snapshot(&project.share_snapshot().unwrap()).unwrap();
+    assert_eq!(map_of(&shared, &idea).as_deref(), Some(LINKED));
+    // Undo unlinks, redo links again.
+    project.apply(Command::Undo).unwrap();
+    assert_eq!(map_of(&project, &idea), None);
+    project.apply(Command::Redo).unwrap();
+    assert_eq!(map_of(&project, &idea).as_deref(), Some(LINKED));
+    project
+        .apply(Command::SetMap {
+            id: idea.clone(),
+            map: None,
+        })
+        .unwrap();
+    assert_eq!(map_of(&project, &idea), None);
+    assert_eq!(text(&project, &idea), "Launch checklist");
+}
+
+#[test]
+fn map_links_must_be_map_ids() {
+    let mut project = Project::new("Spring launch").unwrap();
+    let root = create(&mut project, None, "root");
+    for map in [
+        "",
+        "not a map",
+        "0B7F4C2E-9A51-4D3C-8E6F-1A2B3C4D5E6F",
+        "0b7f4c2e-9a51-4d3c-8e6f-1a2b3c4d5e6",
+        "0b7f4c2e+9a51-4d3c-8e6f-1a2b3c4d5e6f",
+    ] {
+        assert!(
+            project
+                .apply(Command::SetMap {
+                    id: root.clone(),
+                    map: Some(map.into()),
+                })
+                .is_err(),
+            "{map:?} should be refused",
+        );
+    }
+    assert_eq!(map_of(&project, &root), None);
+}
+
+#[test]
+fn stored_map_links_are_validated() {
+    let mut project = Project::new("Spring launch").unwrap();
+    let root = create(&mut project, None, "root");
+    let tree = project.doc.get_tree("nodes");
+    let node = tree
+        .nodes()
+        .into_iter()
+        .find(|id| project.stable_id(*id).unwrap() == root)
+        .unwrap();
+    tree.get_meta(node).unwrap().insert("map", 7).unwrap();
+    project.doc.commit();
+    assert!(project.view().is_err());
+    tree.get_meta(node).unwrap().insert("map", "nope").unwrap();
+    project.doc.commit();
+    assert!(project.view().is_err());
+    tree.get_meta(node).unwrap().insert("map", LINKED).unwrap();
+    project.doc.commit();
+    assert_eq!(map_of(&project, &root).as_deref(), Some(LINKED));
+}

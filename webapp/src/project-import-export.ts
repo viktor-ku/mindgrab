@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { LIMITS, projectForest, SCHEMA_VERSION } from "./project-document";
+import {
+  isProjectId,
+  LIMITS,
+  projectForest,
+  SCHEMA_VERSION,
+} from "./project-document";
 import type { ProjectDocument, DocumentView } from "./project-document";
 import { escapeLine } from "./outline-text";
 import { isNodeColor } from "./node-colors";
@@ -18,9 +23,10 @@ import type {
 
 export const PROJECT_FILE_FORMAT = "mindgrab-project";
 // 5 added Tailwind shade colors and the map's color choices, 6 the space kept
-// where ideas were deleted, 7 the map's connection style; earlier apps cannot
-// read them, so they report the version instead of damage.
-export const PROJECT_FILE_VERSION = 7;
+// where ideas were deleted, 7 the map's connection style, 8 ideas that stand
+// for other maps; earlier apps cannot read them, so they report the version
+// instead of damage.
+export const PROJECT_FILE_VERSION = 8;
 export const PROJECT_FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const PROJECT_FILE_MAX_DEPTH = 100;
 
@@ -32,6 +38,8 @@ export interface ProjectFileNode {
   position?: { x: number; y: number };
   gap?: number;
   endGap?: number;
+  // The id of the map this idea stands for.
+  map?: string;
   children: ProjectFileNode[];
 }
 
@@ -111,6 +119,7 @@ function nodeSchema(depth: number): z.ZodType<ProjectFileNode> {
       position: PositionSchema.optional(),
       gap: GapSchema.optional(),
       endGap: GapSchema.optional(),
+      map: z.string().refine(isProjectId, "Invalid map id.").optional(),
       children:
         depth < PROJECT_FILE_MAX_DEPTH
           ? z.array(nodeSchema(depth + 1))
@@ -254,7 +263,7 @@ export function parseProjectFile(json: string): ProjectFile {
   const header = value as { format?: unknown; version?: unknown };
   if (header.format !== PROJECT_FILE_FORMAT)
     throw new ProjectFileError("File is not a Mindgrab project.");
-  if (![3, 4, 5, 6, PROJECT_FILE_VERSION].includes(header.version as number))
+  if (![3, 4, 5, 6, 7, PROJECT_FILE_VERSION].includes(header.version as number))
     throw new ProjectFileError(
       `Unsupported Mindgrab project version: ${String(header.version)}.`,
     );
@@ -290,6 +299,7 @@ export function prepareProjectImport(input: ProjectFile) {
         position: node.position ? { ...node.position } : null,
         ...(node.gap && { gap: node.gap }),
         ...(node.endGap && { endGap: node.endGap }),
+        ...(node.map && { map: node.map }),
         color: node.color,
       });
       add(node.children, id, depth + 1);
