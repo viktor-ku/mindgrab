@@ -578,7 +578,7 @@ test("the picker makes a new map and links it, keeping the open map open", async
   await filter().fill("Meal plans");
   await option(/^New map “Meal plans”/).click();
   await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
-  await notice("“Cooking” now stands for “Meal plans”").waitFor();
+  await notice("Made the map “Meal plans” for “Cooking”").waitFor();
   expect(await call("projectId")).toBe(home);
   const map = await linkOf(idea);
   expect(map).toBeDefined();

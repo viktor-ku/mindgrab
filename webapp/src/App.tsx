@@ -2592,7 +2592,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (bounds) fitBounds(bounds, 1);
   }
 
-  function fitSelection(id = selectedId()) {
+  function fitSelection(id = selectedId(), maxZoom = 1.5) {
     if (!id) return fitMap();
     const ids = [id];
     const visit = (nodes: MindMapNode[]) => {
@@ -2603,7 +2603,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     };
     visit(findNode(visibleForest(), id)?.next ?? []);
     const bounds = nodeBounds(ids);
-    if (bounds) fitBounds(bounds, 1.5);
+    if (bounds) fitBounds(bounds, maxZoom);
   }
 
   // Pans by the smallest amount that brings the node fully into the room the
@@ -3364,6 +3364,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       change?: (doc: ProjectDocument) => void;
       // What the notice says instead of "Pasted…".
       message?: (count: number) => string;
+      // Whether showing what arrived may zoom in past the zoom now.
+      zoomIn?: boolean;
     } = {},
   ) {
     const parent = options.parent ?? selectedId() ?? focusId();
@@ -3430,7 +3432,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     // Show what arrived once the new ideas have been measured.
     if (count > 1) {
       requestAnimationFrame(() =>
-        requestAnimationFrame(() => (parent ? fitSelection(parent) : fitMap())),
+        requestAnimationFrame(() =>
+          parent
+            ? fitSelection(
+                parent,
+                options.zoomIn === false ? Math.min(1.5, zoom()) : 1.5,
+              )
+            : fitMap(),
+        ),
       );
     }
     showNotice({
@@ -3830,7 +3839,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       { defer: true },
     ),
   );
-  function linkMap(idea: string, map: string, name = mapName(map)) {
+  function linkMap(
+    idea: string,
+    map: string,
+    name = mapName(map),
+    { made = false }: { made?: boolean } = {},
+  ) {
     if (!details().has(idea) || map === doc().id) return;
     const changed = command((doc) => setNodeMap(doc, idea, map));
     if (!changed) {
@@ -3840,8 +3854,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       return;
     }
     track("map_idea_linked");
+    const label = truncate(nodeLabel(idea), 30);
+    const same =
+      name.trim().toLocaleLowerCase() ===
+      nodeLabel(idea).trim().toLocaleLowerCase();
     showNotice({
-      message: `“${truncate(nodeLabel(idea), 30)}” now stands for “${truncate(name, 30)}”`,
+      message: made
+        ? same
+          ? `Made the map “${label}” and linked it`
+          : `Made the map “${truncate(name, 30)}” for “${label}”`
+        : same
+          ? `“${label}” now stands for the map of that name`
+          : `“${label}” now stands for “${truncate(name, 30)}”`,
       action: { label: "Undo", run: undo },
     });
     // The card grows a drawing; keep all of it in view once it is measured.
@@ -3913,6 +3937,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     pasteOutline(entries, {
       parent: idea,
       change,
+      // A copy comes into view without zooming in on it.
+      zoomIn: false,
       message: (count) =>
         `Copied ${count} ${count === 1 ? "idea" : "ideas"} from “${name}”${
           unlink ? " in place of the link" : ""
@@ -3957,7 +3983,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         });
         return;
       }
-      linkMap(idea, map, name);
+      linkMap(idea, map, name, { made: true });
     },
     onError: (error) =>
       showNotice({
@@ -6720,7 +6746,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   <button
                     type="button"
                     class="tool-button"
-                    title={`Open “${mapName(map())}” (${MOD_LABEL}Enter)`}
+                    title={`${mapLook(map()).kind === "ready" ? `Open “${mapName(map())}”` : "Open map"} (${MOD_LABEL}Enter)`}
                     disabled={!canVisit(map())}
                     {...press(() => void openLinkedMap())}
                   >
