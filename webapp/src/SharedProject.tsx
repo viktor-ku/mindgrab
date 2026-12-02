@@ -293,7 +293,13 @@ export function SharedProject(props: { token: string }) {
     // since is not known until the next answer arrives.
     const answer = followable.data;
     if (answer?.asked.has(map)) return { kind: "private" };
-    if (followable.isPending || followable.isPlaceholderData)
+    // A lookup that failed has not said the map is private; the toolbar
+    // offers to ask again.
+    if (
+      followable.isPending ||
+      followable.isPlaceholderData ||
+      followable.isError
+    )
       return { kind: "loading" };
     return { kind: "private" };
   }
@@ -813,6 +819,22 @@ export function SharedProject(props: { token: string }) {
                 class="shrink-0 px-1 text-[11px] text-stone-500"
               >
                 Reconnecting…
+              </span>
+            </Show>
+            <Show when={followable.isError}>
+              <span
+                role="alert"
+                class="flex shrink-0 items-center gap-1 px-1 text-[11px] text-stone-500"
+              >
+                Couldn’t check linked maps.
+                <button
+                  type="button"
+                  class="rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 disabled:opacity-50"
+                  disabled={followable.isFetching}
+                  {...press(() => void followable.refetch())}
+                >
+                  Retry
+                </button>
               </span>
             </Show>
             <span class="toolbar-divider" />

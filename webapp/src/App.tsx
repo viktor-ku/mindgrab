@@ -3752,18 +3752,21 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   };
   // Plain accessors, not expressions in the props: Solid wraps a conditional
   // prop in a memo that each read outside a root would leak.
-  // Maps read for an earlier opening are not offered: a map made since
-  // would be missing, and its name offered as a new map.
-  let linkingSince = 0;
+  // Each opening reads the maps afresh: a read started for an earlier one
+  // would miss a map made since, and offer its name as a new map.
+  const [opening, setOpening] = createSignal(0);
   const pickerMaps = () =>
-    choicesQuery.isPlaceholderData || choicesQuery.dataUpdatedAt < linkingSince
-      ? undefined
-      : choicesQuery.data;
+    choicesQuery.isPlaceholderData ? undefined : choicesQuery.data;
   const choicesQuery = createQuery(() => {
     const owner = activeOwner();
     const current = doc().id;
     return {
-      queryKey: ["map-choices", owner.names.catalog, current] as const,
+      queryKey: [
+        "map-choices",
+        owner.names.catalog,
+        current,
+        opening(),
+      ] as const,
       queryFn: () => readMapChoices(owner, current),
       enabled: !!linking(),
       staleTime: 0,
@@ -3804,8 +3807,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     finishWriting();
     setPeek(undefined);
     setSelectedId(idea);
-    linkingSince = Date.now();
-    setLinking(idea);
+    batch(() => {
+      setOpening((count) => count + 1);
+      setLinking(idea);
+    });
   }
   // The name comes from the picker: a map no idea here links yet has no look
   // read for it, so mapName would only say "the map".
