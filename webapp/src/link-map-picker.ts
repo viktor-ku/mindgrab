@@ -73,6 +73,20 @@ export function usedInLabel(count: number) {
   return `Used in ${count} ${count === 1 ? "map" : "maps"}`;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Text cut to at most `length` UTF-16 units with an ellipsis, between whole
+// characters.
+export function truncate(text: string, length: number) {
+  if (text.length <= length) return text;
+  let cut = "";
+  for (const { segment } of graphemes.segment(text)) {
+    if (cut.length + segment.length > length - 1) break;
+    cut += segment;
+  }
+  return `${cut.trimEnd()}…`;
+}
+
 // A map name within the bytes a name may take, cut at a word where one is
 // near, not in the middle of one.
 export function clipName(text: string, bytes = LIMITS.nameBytes) {
@@ -80,10 +94,11 @@ export function clipName(text: string, bytes = LIMITS.nameBytes) {
   if (encoder.encode(text).length <= bytes) return text;
   let cut = "";
   let used = 0;
-  for (const char of text) {
-    used += encoder.encode(char).length;
+  // Whole characters, so an emoji made of several code points stays whole.
+  for (const { segment } of graphemes.segment(text)) {
+    used += encoder.encode(segment).length;
     if (used > bytes) break;
-    cut += char;
+    cut += segment;
   }
   const space = cut.search(/\s\S*$/);
   return (space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd();

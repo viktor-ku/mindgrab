@@ -210,7 +210,7 @@ import type { ColorScope } from "./StylePanel";
 import { press } from "./press";
 import { MapIdeaThumb, mapIdeaSubtitle, mapShape } from "./map-thumb";
 import { LinkMapPicker } from "./LinkMapPicker";
-import { clipName } from "./link-map-picker";
+import { clipName, truncate } from "./link-map-picker";
 import type { LinkMapChoice } from "./LinkMapPicker";
 import { MapPeek, PEEK_SHEET_BELOW } from "./MapPeek";
 import type { MapIdeaLook } from "./map-thumb";
@@ -595,9 +595,6 @@ const forestEntry = (node: ForestNode): OutlineEntry => ({
   ...(node.map && { map: node.map }),
   children: node.children.map(forestEntry),
 });
-
-const truncate = (text: string, length: number) =>
-  text.length > length ? `${text.slice(0, length - 1).trimEnd()}…` : text;
 
 interface ContextMenuState {
   x: number;
@@ -3816,7 +3813,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   function linkMap(idea: string, map: string, name = mapName(map)) {
     if (!details().has(idea) || map === doc().id) return;
     const changed = command((doc) => setNodeMap(doc, idea, map));
-    if (!changed) return;
+    if (!changed) {
+      showNotice({
+        message: `“${truncate(nodeLabel(idea), 30)}” already stands for “${truncate(name, 30)}”`,
+      });
+      return;
+    }
     track("map_idea_linked");
     showNotice({
       message: `“${truncate(nodeLabel(idea), 30)}” now stands for “${truncate(name, 30)}”`,
@@ -3892,7 +3894,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       parent: idea,
       change,
       message: (count) =>
-        `Copied ${count} ${count === 1 ? "idea" : "ideas"} from “${name}”`,
+        `Copied ${count} ${count === 1 ? "idea" : "ideas"} from “${name}”${
+          unlink ? " in place of the link" : ""
+        }`,
     });
     track("map_idea_copied");
   }

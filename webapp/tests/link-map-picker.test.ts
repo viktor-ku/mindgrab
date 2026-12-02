@@ -4,6 +4,7 @@ import {
   filterMaps,
   type LinkMapChoice,
   linkMapRows,
+  truncate,
   usedInLabel,
 } from "../src/link-map-picker";
 
@@ -104,4 +105,17 @@ test("clipName keeps names that fit and cuts long ones by bytes at a word", () =
   expect(clipName(emoji)).toBe("🍲".repeat(50));
   // One long word is cut where the bytes run out.
   expect(clipName("a".repeat(300))).toBe("a".repeat(200));
+});
+
+test("names are cut between whole characters, never inside an emoji", () => {
+  const family = "👨‍👩‍👧";
+  const clipped = clipName(`abcdefghijklmn${family.repeat(12)}`);
+  expect(new TextEncoder().encode(clipped).length).toBeLessThanOrEqual(200);
+  expect(clipped.endsWith(family)).toBe(true);
+  const flags = clipName(`a${"🇯🇵".repeat(30)}`);
+  expect(flags).toBe(`a${"🇯🇵".repeat(24)}`);
+  // Notices shorten long names the same way.
+  expect(truncate("🇯🇵".repeat(25), 30)).toBe(`${"🇯🇵".repeat(7)}…`);
+  expect(truncate("Recipes", 30)).toBe("Recipes");
+  expect(truncate("Quarterly planning", 10)).toBe("Quarterly…");
 });

@@ -79,6 +79,16 @@ function PickerBody(props: LinkMapPickerProps) {
   const rows = createMemo(() =>
     props.maps ? linkMapRows(props.maps, query(), mode()) : [],
   );
+  // Relinking starts on the map linked now, once the maps are read.
+  let placed = false;
+  createEffect(() => {
+    if (placed || !props.maps) return;
+    placed = true;
+    const at = rows().findIndex(
+      (row) => row.kind === "map" && row.map.id === props.current,
+    );
+    if (at > 0) setIndex(at);
+  });
   // The highlighted row, kept in the list as it shrinks.
   const active = () => Math.min(index(), rows().length - 1);
   const optionId = (at: number) => `${listId}-${at}`;
