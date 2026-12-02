@@ -315,6 +315,43 @@ test("an idea links to a map through the picker and shows its name and shape", a
   expect(await selected()).toBe(same);
 });
 
+test("relinking among many maps starts with the linked map in view", async () => {
+  await rename("Recipes");
+  for (const name of [
+    "Alpha",
+    "Bravo",
+    "Charlie",
+    "Delta",
+    "Echo",
+    "Foxtrot",
+    "Golf",
+    "Hotel",
+    "India",
+  ])
+    await newMap(name);
+  const home = await newMap("Home");
+  const idea = await addChild(home.root, "Cooking");
+  await link(idea, "Recipes");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.textContent?.startsWith("Recipes"),
+  );
+  // The highlighted row is scrolled into the list's view.
+  await page.waitForFunction(() => {
+    const row = document.querySelector('[role="option"][aria-selected="true"]');
+    const list = row?.closest('[role="listbox"]');
+    if (!row || !list) return false;
+    const r = row.getBoundingClientRect();
+    const l = list.getBoundingClientRect();
+    return r.top >= l.top - 1 && r.bottom <= l.bottom + 1;
+  });
+  await page.keyboard.press("Escape");
+  await picker().waitFor({ state: "hidden" });
+});
+
 test("Enter in the picker before the maps are read takes the map of that name once they are", async () => {
   const { recipes, homeRoot } = await twoMaps();
   const idea = await addChild(homeRoot, "Recipes");

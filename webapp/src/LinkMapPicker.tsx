@@ -128,10 +128,16 @@ function PickerBody(props: LinkMapPickerProps) {
     if (!count) return;
     const next = (Math.max(0, active()) + step + count) % count;
     highlight(next);
-    list
-      ?.querySelector(`#${CSS.escape(optionId(next))}`)
-      ?.scrollIntoView({ block: "nearest" });
   };
+  // The highlighted row stays in view: the one it starts on (the linked map,
+  // perhaps far down), one moved to, and one a list read again moved.
+  createEffect(() => {
+    const at = active();
+    rows();
+    list
+      ?.querySelector(`#${CSS.escape(optionId(at))}`)
+      ?.scrollIntoView({ block: "nearest" });
+  });
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.isComposing) return;
