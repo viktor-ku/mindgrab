@@ -35,6 +35,7 @@ pub struct Backend {
     pub changes: broadcast::Sender<String>,
     compute: Compute,
     share_builds: projects::ShareBuilds,
+    shared_links: projects::SharedLinks,
 }
 impl Backend {
     pub async fn connect(config: Config) -> Result<Arc<Self>> {
@@ -62,6 +63,7 @@ impl Backend {
             changes,
             compute: Compute::new(),
             share_builds: Default::default(),
+            shared_links: Default::default(),
         });
         Ok(app)
     }

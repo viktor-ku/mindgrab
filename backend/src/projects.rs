@@ -821,6 +821,43 @@ async fn shared(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result
 /// The shared map's revision, then one of its linked maps a viewer may follow:
 /// id, name and share link. A map with none has one row of `None`s.
 type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
+/// The maps each shared map's latest read revision links to, so viewers decode
+/// a revision once rather than on every request.
+pub(crate) type SharedLinks = Mutex<HashMap<Uuid, (i64, Arc<Vec<Uuid>>)>>;
+/// Past this many shared maps, the remembered links start over.
+const MAX_SHARED_LINKS: usize = 10_000;
+async fn linked_maps(
+    app: &Backend,
+    id: Uuid,
+    owner: i64,
+    revision: i64,
+    view: Vec<u8>,
+) -> Result<Arc<Vec<Uuid>>> {
+    if let Some((read, linked)) = app.shared_links.lock().unwrap().get(&id)
+        && *read == revision
+    {
+        return Ok(linked.clone());
+    }
+    let permit = app.compute.acquire(owner).await?;
+    let linked = compute::run(&permit, move || {
+        Ok(mindgrab_state::Project::from_snapshot(&view)?
+            .view()?
+            .linked_maps())
+    })
+    .await?;
+    let linked: Arc<Vec<Uuid>> = Arc::new(
+        linked
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect(),
+    );
+    let mut remembered = app.shared_links.lock().unwrap();
+    if remembered.len() >= MAX_SHARED_LINKS {
+        remembered.clear();
+    }
+    remembered.insert(id, (revision, linked.clone()));
+    Ok(linked)
+}
 /// The most maps `listShareLinks` answers for at once.
 const MAX_LISTED_LINKS: usize = 100;
 /// The maps a shared map's ideas link to that its viewers may follow: the
@@ -843,23 +880,11 @@ async fn shared_maps(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> R
     for _ in 0..SHARE_ATTEMPTS {
         let project = shared_view(app, &args.token).await?;
         let view = project.view.ok_or_else(ApiError::unavailable)?;
-        let linked = {
-            let permit = app.compute.acquire(project.owner_id).await?;
-            compute::run(&permit, move || {
-                Ok(mindgrab_state::Project::from_snapshot(&view)?
-                    .view()?
-                    .linked_maps())
-            })
-            .await?
-        };
-        let linked: Vec<Uuid> = linked
-            .iter()
-            .filter_map(|id| Uuid::parse_str(id).ok())
-            .collect();
+        let linked = linked_maps(app, project.id, project.owner_id, project.revision, view).await?;
         // The links are read again, with the shared map's own link, in one
         // statement: a link turned off while the copy was read gives nothing
         // away, and a revision saved meanwhile is read again.
-        let rows: Vec<LinkedRow> = sqlx::query_as("SELECT s.revision,t.id,t.name,t.share_token FROM mindgrab_loro.projects s LEFT JOIN mindgrab_loro.projects t ON t.id=ANY($1) AND t.owner_id=s.owner_id AND t.share_token IS NOT NULL AND NOT t.deleted AND t.snapshot IS NOT NULL WHERE s.id=$2 AND s.share_token=$3 AND NOT s.deleted AND s.snapshot IS NOT NULL ORDER BY t.id").bind(&linked).bind(project.id).bind(&args.token).fetch_all(&app.pool).await?;
+        let rows: Vec<LinkedRow> = sqlx::query_as("SELECT s.revision,t.id,t.name,t.share_token FROM mindgrab_loro.projects s LEFT JOIN mindgrab_loro.projects t ON t.id=ANY($1) AND t.owner_id=s.owner_id AND t.share_token IS NOT NULL AND NOT t.deleted AND t.snapshot IS NOT NULL WHERE s.id=$2 AND s.share_token=$3 AND NOT s.deleted AND s.snapshot IS NOT NULL ORDER BY t.id").bind(linked.as_slice()).bind(project.id).bind(&args.token).fetch_all(&app.pool).await?;
         let revision = rows.first().ok_or_else(ApiError::missing)?.0;
         if revision != project.revision {
             continue;

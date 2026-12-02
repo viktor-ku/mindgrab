@@ -269,7 +269,11 @@ export function ShareDialog(props: {
                 type="button"
                 class="map-control outlined mt-2"
                 disabled={linkedLinks.isFetching}
-                {...press(() => void linkedLinks.refetch())}
+                {...press(() => {
+                  void linkedLinks.refetch();
+                  // This button goes away once the check succeeds.
+                  linkSwitch?.focus();
+                })}
               >
                 Retry
               </button>
