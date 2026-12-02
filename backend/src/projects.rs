@@ -825,8 +825,8 @@ type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
 /// rather than on every request. Viewers arriving while it is read wait for
 /// that read instead of starting their own, whichever revisions overlap.
 pub(crate) type SharedLinks = Mutex<HashMap<(Uuid, i64), Arc<OnceCell<Arc<Vec<Uuid>>>>>>;
-/// Past this many shared revisions, the remembered links start over. Viewers
-/// already waiting on a read still share it.
+/// Past this many shared revisions, the remembered links start over, except
+/// reads still in progress, which later viewers keep sharing.
 const MAX_SHARED_LINKS: usize = 10_000;
 /// The one read of a revision's links, started or not yet.
 fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<Vec<Uuid>>>> {
@@ -835,7 +835,7 @@ fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<
         return cell.clone();
     }
     if remembered.len() >= MAX_SHARED_LINKS {
-        remembered.clear();
+        remembered.retain(|_, cell| !cell.initialized());
     }
     remembered
         .entry((id, revision))
@@ -998,5 +998,22 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second));
         // Another map's revision 1 is its own read.
         assert!(!Arc::ptr_eq(&first, &links_cell(&links, Uuid::new_v4(), 1)));
+    }
+
+    #[test]
+    fn a_full_cache_keeps_reads_in_progress() {
+        let links = SharedLinks::default();
+        let reading = links_cell(&links, Uuid::new_v4(), 1);
+        let (id, revision) = *links.lock().unwrap().keys().next().unwrap();
+        for _ in 1..MAX_SHARED_LINKS {
+            links_cell(&links, Uuid::new_v4(), 1)
+                .set(Arc::new(Vec::new()))
+                .unwrap();
+        }
+        // The next new revision starts the links over: the finished reads go,
+        // the one in progress stays for the viewers who ask for it next.
+        links_cell(&links, Uuid::new_v4(), 1);
+        assert_eq!(links.lock().unwrap().len(), 2);
+        assert!(Arc::ptr_eq(&reading, &links_cell(&links, id, revision)));
     }
 }
