@@ -631,9 +631,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   const [anonymousRepo, setAnonymousRepo] = createSignal<ProjectRepository>();
   // Which repository owns the open map; everything owner-sensitive follows it.
   const [activeOwner, setActiveOwner] = createSignal(repository);
-  // A query whose key changes while it has no data suspends the route and
-  // detaches the canvas, which ends an edit in progress; the previous list
-  // stands in until the new one arrives.
+  // Reading the data of a query that has none (a new key, still loading, or
+  // failed before any arrived) suspends the route and detaches the canvas,
+  // which ends an edit in progress; the previous list stands in until the new
+  // one arrives.
   const keepList = (previous: CatalogEntry[] | undefined) => previous ?? [];
   const catalog = createQuery(() => {
     const owner = workspace();
