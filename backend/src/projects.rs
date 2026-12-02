@@ -846,15 +846,14 @@ fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<
         .clone()
 }
 async fn linked_maps(
-    app: &Backend,
+    app: &Arc<Backend>,
     id: Uuid,
     owner: i64,
     revision: i64,
     view: Vec<u8>,
 ) -> Result<Arc<Vec<Uuid>>> {
-    let cell = links_cell(&app.shared_links, id, revision);
-    // A failed read leaves the cell empty, and the next viewer tries again.
-    cell.get_or_try_init(|| async move {
+    let app = app.clone();
+    read_links(links_cell(&app.shared_links, id, revision), async move {
         let permit = app.compute.acquire(owner).await?;
         let linked = compute::run(&permit, move || {
             Ok(mindgrab_state::Project::from_snapshot(&view)?
@@ -862,7 +861,7 @@ async fn linked_maps(
                 .linked_maps())
         })
         .await?;
-        Ok::<_, ApiError>(Arc::new(
+        Ok(Arc::new(
             linked
                 .iter()
                 .filter_map(|id| Uuid::parse_str(id).ok())
@@ -870,7 +869,21 @@ async fn linked_maps(
         ))
     })
     .await
-    .cloned()
+}
+/// A revision's links, read once however many viewers ask. The read runs in
+/// a task of its own, so a viewer who leaves mid-read does not cancel it: the
+/// next viewer waits for that read instead of starting another. A failed read
+/// leaves the cell empty, and the next viewer tries again.
+async fn read_links(
+    cell: Arc<OnceCell<Arc<Vec<Uuid>>>>,
+    read: impl Future<Output = Result<Arc<Vec<Uuid>>>> + Send + 'static,
+) -> Result<Arc<Vec<Uuid>>> {
+    if let Some(links) = cell.get() {
+        return Ok(links.clone());
+    }
+    tokio::spawn(async move { cell.get_or_try_init(|| read).await.cloned() })
+        .await
+        .map_err(|_| ApiError::unavailable())?
 }
 /// The most maps `listShareLinks` answers for at once.
 const MAX_LISTED_LINKS: usize = 100;
@@ -1001,6 +1014,42 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second));
         // Another map's revision 1 is its own read.
         assert!(!Arc::ptr_eq(&first, &links_cell(&links, Uuid::new_v4(), 1)));
+    }
+
+    #[tokio::test]
+    async fn a_viewer_leaving_mid_read_leaves_the_read_to_the_next() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let links = SharedLinks::default();
+        let (id, revision) = (Uuid::new_v4(), 3);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let first = {
+            let (reads, started) = (reads.clone(), started.clone());
+            let cell = links_cell(&links, id, revision);
+            tokio::spawn(read_links(cell, async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                started.notify_one();
+                released.await.ok();
+                Ok(Arc::new(vec![Uuid::nil()]))
+            }))
+        };
+        started.notified().await;
+        // The first viewer goes while its read is under way.
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let second = {
+            let reads = reads.clone();
+            tokio::spawn(read_links(links_cell(&links, id, revision), async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(Vec::new()))
+            }))
+        };
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+        // The second viewer gets the first read's links, read once.
+        assert_eq!(*second.await.unwrap().unwrap(), vec![Uuid::nil()]);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
     }
 
     #[test]
