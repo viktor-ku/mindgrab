@@ -1,0 +1,73 @@
+import type { MapShape } from "./map-thumb";
+
+// A map the link picker offers: another map an idea can stand for.
+export interface LinkMapChoice {
+  id: string;
+  name: string;
+  shape?: MapShape;
+  // How many maps already link to it.
+  usedIn: number;
+}
+
+// How the picked map joins the idea: linked, so the idea follows the map, or
+// copied in as the idea's children.
+export type LinkMapMode = "link" | "copy";
+
+// A row of the picker: a map to pick, or a new map named after the filter.
+export type LinkMapRow =
+  | { kind: "map"; map: LinkMapChoice }
+  | { kind: "new"; name: string };
+
+const fold = (text: string) => text.trim().toLocaleLowerCase();
+
+const byName = (a: LinkMapChoice, b: LinkMapChoice) =>
+  a.name.localeCompare(b.name, undefined, {
+    sensitivity: "base",
+    numeric: true,
+  }) || a.id.localeCompare(b.id);
+
+// The maps whose names hold the query, ignoring case: names that start with it
+// first, then names that hold it further in, each by name. An empty query
+// keeps every map, by name.
+export function filterMaps(
+  maps: readonly LinkMapChoice[],
+  query: string,
+): LinkMapChoice[] {
+  const wanted = fold(query);
+  const ranked: { map: LinkMapChoice; rank: number }[] = [];
+  for (const map of maps) {
+    const at = fold(map.name).indexOf(wanted);
+    if (at >= 0) ranked.push({ map, rank: at === 0 ? 0 : 1 });
+  }
+  return ranked
+    .sort((a, b) => a.rank - b.rank || byName(a.map, b.map))
+    .map((entry) => entry.map);
+}
+
+// What the picker lists for a query: the matching maps and, when linking, a
+// new map named after the query, unless the query is empty or already names
+// a map.
+export function linkMapRows(
+  maps: readonly LinkMapChoice[],
+  query: string,
+  mode: LinkMapMode,
+): LinkMapRow[] {
+  const rows: LinkMapRow[] = filterMaps(maps, query).map((map) => ({
+    kind: "map",
+    map,
+  }));
+  const name = query.trim();
+  if (
+    mode === "link" &&
+    name &&
+    !maps.some((map) => fold(map.name) === fold(name))
+  )
+    rows.push({ kind: "new", name });
+  return rows;
+}
+
+// The line under a map's name, or nothing for a map no other map uses.
+export function usedInLabel(count: number) {
+  if (count <= 0) return undefined;
+  return `Used in ${count} ${count === 1 ? "map" : "maps"}`;
+}

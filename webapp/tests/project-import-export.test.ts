@@ -156,3 +156,26 @@ test("an older map's colors from its document reach its backup", () => {
   );
   expect(current.preferences?.links).toBe("square");
 });
+
+test("a backup keeps which map each map idea stands for, and rejects bad links", () => {
+  const linked = crypto.randomUUID();
+  const input = file([
+    {
+      ...leaf("root"),
+      children: [{ ...leaf("template", "Hiring"), map: linked }],
+    },
+  ]);
+  const { content } = prepareProjectImport(
+    parseProjectFile(JSON.stringify(input)),
+  );
+  const doc = importProjectDocument(crypto.randomUUID(), content);
+  try {
+    const exported = parseProjectFile(serializeProjectFile(doc.view()));
+    expect(exported.project.nodes[0].children[0].map).toBe(linked);
+    expect(exported.project.nodes[0]).not.toHaveProperty("map");
+  } finally {
+    doc.destroy();
+  }
+  const bad = file([{ ...leaf("root"), map: "not-a-map" }]);
+  expect(() => parseProjectFile(JSON.stringify(bad))).toThrow();
+});

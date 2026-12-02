@@ -89,6 +89,7 @@ impl Backend {
             .route("/api/logout.php", rpc("logout"))
             .route("/api/getMe.php", rpc("getMe"))
             .route("/api/getSharedProject.php", rpc("getSharedProject"))
+            .route("/api/getSharedMaps.php", rpc("getSharedMaps"))
             .route("/api/createProject.php", rpc("createProject"))
             .route("/api/deleteProject.php", rpc("deleteProject"))
             .route("/api/mergeProject.php", rpc("mergeProject"))
@@ -98,6 +99,7 @@ impl Backend {
             .route("/api/getProjectSnapshot.php", rpc("getProjectSnapshot"))
             .route("/api/getProjectState.php", rpc("getProjectState"))
             .route("/api/getShareLink.php", rpc("getShareLink"))
+            .route("/api/listShareLinks.php", rpc("listShareLinks"))
             .route("/api/listPreferences.php", rpc("listPreferences"))
             .route("/api/setPreferences.php", rpc("setPreferences"))
             .route(

@@ -170,8 +170,10 @@ All RPC endpoints use POST and return uncached responses:
 | `/api/commandProject.php` | Apply `{projectId, command}` with the native shared core. Answers a receipt |
 | `/api/deleteProject.php` | Delete the cloud snapshot |
 | `/api/getShareLink.php` | The owner's `{projectId, token}`; `token` is null while private |
+| `/api/listShareLinks.php` | The owner's `{links: [{projectId, token}]}` for up to 100 `projectIds`; maps not in the cloud or not theirs are left out |
 | `/api/setShareLink.php` | Owner turns the view-only link on (keeps an existing token) or off (revokes it) |
 | `/api/getSharedProject.php` | Anyone with `{token}`: the current map without its edit history, revision, name and the owner's `linkStyle` for it; no session |
+| `/api/getSharedMaps.php` | Anyone with `{token}`: `{maps: [{projectId, name, token}]}`, the maps the shared map's ideas link to that have the same owner and a share link of their own; any other linked map is left out; no session |
 | `/api/listPreferences.php` | Every preference the account has set, as `{scope, projectId, name, value}` rows |
 | `/api/setPreferences.php` | `{set, clear}`: sets and clears preferences in one transaction, after checking each value |
 

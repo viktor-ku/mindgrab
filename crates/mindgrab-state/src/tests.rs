@@ -1211,3 +1211,24 @@ fn stored_map_links_are_validated() {
     project.doc.commit();
     assert_eq!(map_of(&project, &root).as_deref(), Some(LINKED));
 }
+
+#[test]
+fn a_view_lists_the_maps_its_ideas_link_to() {
+    const OTHER: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+    let mut project = Project::new("Spring launch").unwrap();
+    let root = create(&mut project, None, "root");
+    assert!(project.view().unwrap().linked_maps().is_empty());
+    for (text, map) in [("Checklist", LINKED), ("Budget", OTHER), ("Again", LINKED)] {
+        let idea = create(&mut project, Some(&root), text);
+        project
+            .apply(Command::SetMap {
+                id: idea,
+                map: Some(map.into()),
+            })
+            .unwrap();
+    }
+    // Each map once, sorted, and the same from what share link viewers load.
+    assert_eq!(project.view().unwrap().linked_maps(), [OTHER, LINKED]);
+    let shared = Project::from_snapshot(&project.share_snapshot().unwrap()).unwrap();
+    assert_eq!(shared.view().unwrap().linked_maps(), [OTHER, LINKED]);
+}

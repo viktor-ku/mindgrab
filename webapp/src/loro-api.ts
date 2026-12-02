@@ -35,6 +35,9 @@ const snapshot = z.object({
   durable: z.literal(true),
 });
 const shareLink = z.object({ projectId, token: z.string().nullable() });
+const shareLinks = z.object({ links: z.array(shareLink) });
+// The most maps `shareLinks` asks about at once.
+export const MAX_LISTED_SHARE_LINKS = 100;
 export type CloudProject = z.infer<typeof listed>;
 export type CloudSnapshot = z.infer<typeof snapshot>;
 
@@ -173,6 +176,23 @@ export class LoroApi {
     return shareLink.parse(
       await this.#json("getShareLink.php", { projectId: id }, signal),
     ).token;
+  }
+
+  // The view-only link tokens of several of the account's maps, by map id.
+  // A map that is not in Mindgrab Cloud has no entry.
+  async shareLinks(ids: readonly string[], signal: AbortSignal) {
+    const links = new Map<string, string | null>();
+    for (let start = 0; start < ids.length; start += MAX_LISTED_SHARE_LINKS) {
+      const reply = shareLinks.parse(
+        await this.#json(
+          "listShareLinks.php",
+          { projectIds: ids.slice(start, start + MAX_LISTED_SHARE_LINKS) },
+          signal,
+        ),
+      );
+      for (const link of reply.links) links.set(link.projectId, link.token);
+    }
+    return links;
   }
 
   async setShareLink(id: string, enabled: boolean, signal: AbortSignal) {

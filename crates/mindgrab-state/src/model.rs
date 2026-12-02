@@ -222,6 +222,20 @@ pub struct ProjectView {
     pub nodes: Vec<Node>,
 }
 
+impl ProjectView {
+    /// The maps this map's ideas link to, each once, in order.
+    pub fn linked_maps(&self) -> Vec<String> {
+        let mut maps: Vec<String> = self
+            .nodes
+            .iter()
+            .filter_map(|node| node.map.clone())
+            .collect();
+        maps.sort();
+        maps.dedup();
+        maps
+    }
+}
+
 /// Commands are the shared application API. UI code sends intent to Rust.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "bindings", derive(ts_rs::TS))]

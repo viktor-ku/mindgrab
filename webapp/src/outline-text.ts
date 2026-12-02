@@ -1,12 +1,15 @@
 import type { MindMapNode } from "./mind-map";
 import { isNodeColor } from "./node-colors";
 import type { NodeColor } from "./node-colors";
+import { isProjectId } from "./project-document";
 
 export interface OutlineEntry {
   text: string;
   // Only branches copied from Mindgrab carry notes and colors.
   note?: string;
   color?: NodeColor;
+  // The map a map idea stands for.
+  map?: string;
   children: OutlineEntry[];
 }
 
@@ -22,6 +25,7 @@ export function branchEntry(
     text: text(node.id),
     ...(node.note && { note: node.note }),
     ...(node.color && { color: node.color }),
+    ...(node.map && { map: node.map }),
     children: (node.next ?? []).map((child) => branchEntry(child, text)),
   };
 }
@@ -30,7 +34,10 @@ export function branchEntry(
 export function parseBranchEntries(data: string): OutlineEntry[] | undefined {
   const parse = (value: unknown, depth: number): OutlineEntry | undefined => {
     if (depth > 10_000 || !value || typeof value !== "object") return;
-    const { text, note, color, children } = value as Record<string, unknown>;
+    const { text, note, color, map, children } = value as Record<
+      string,
+      unknown
+    >;
     if (typeof text !== "string" || !Array.isArray(children)) return;
     const parsed: OutlineEntry[] = [];
     for (const child of children) {
@@ -42,6 +49,7 @@ export function parseBranchEntries(data: string): OutlineEntry[] | undefined {
       text,
       ...(typeof note === "string" && note && { note }),
       ...(isNodeColor(color) && { color }),
+      ...(typeof map === "string" && isProjectId(map) && { map }),
       children: parsed,
     };
   };

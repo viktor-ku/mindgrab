@@ -628,6 +628,151 @@ async fn share_links_grant_anonymous_read_only_access_until_revoked() {
     f.close().await;
 }
 
+async fn shared_maps(f: &Fixture, token: &str) -> reqwest::Response {
+    f.client
+        .post(format!("{}/api/getSharedMaps.php", f.url))
+        .json(&json!({ "token": token }))
+        .send()
+        .await
+        .unwrap()
+}
+/// Creates and uploads a map of `browser`'s named `name`, whose ideas link to
+/// `links`.
+async fn map_linking(f: &Fixture, browser: &str, name: &str, links: &[Uuid]) -> Uuid {
+    let id = Uuid::new_v4();
+    assert_eq!(
+        f.rpc(
+            "createProject",
+            browser,
+            json!({"projectId":id,"schemaVersion":1})
+        )
+        .await
+        .status(),
+        200
+    );
+    let mut project = Project::new(name).unwrap();
+    for link in links {
+        let idea = project
+            .apply(Command::CreateNode {
+                parent: None,
+                index: None,
+                text: "Linked".into(),
+                color: Color::BLUE,
+                fill: None,
+            })
+            .unwrap()
+            .created_node
+            .unwrap();
+        project
+            .apply(Command::SetMap {
+                id: idea,
+                map: Some(link.to_string()),
+            })
+            .unwrap();
+    }
+    assert_eq!(upload(f, browser, id, &project).await.status(), 200);
+    id
+}
+#[tokio::test]
+async fn share_link_viewers_may_follow_only_the_owners_shared_linked_maps() {
+    let f = Fixture::new("http://localhost:5173").await;
+    let alice = f.credential("alice").await;
+    let bob = f.credential("bob").await;
+    let token = |value: Value| value["token"].as_str().unwrap().to_owned();
+    // Bob's map is shared, but it is not Alice's to show.
+    let bobs = map_linking(&f, &bob, "Bob's map", &[]).await;
+    share(&f, &bob, bobs, true).await;
+    let public = map_linking(&f, &alice, "Public", &[]).await;
+    let public_token = token(share(&f, &alice, public, true).await);
+    let private = map_linking(&f, &alice, "Private", &[]).await;
+    // Shared, but not linked: the viewer learns nothing about it.
+    let unlinked = map_linking(&f, &alice, "Unlinked", &[]).await;
+    share(&f, &alice, unlinked, true).await;
+    let nowhere = Uuid::new_v4();
+    let main = map_linking(
+        &f,
+        &alice,
+        "Main",
+        &[public, private, bobs, nowhere, public],
+    )
+    .await;
+    let main_token = token(share(&f, &alice, main, true).await);
+
+    let response = shared_maps(&f, &main_token).await;
+    assert_eq!(response.status(), 200);
+    let value: Value = response.json().await.unwrap();
+    assert_eq!(
+        value,
+        json!({"maps":[{"projectId":public,"name":"Public","token":public_token}]})
+    );
+    // A map without map ideas links nothing; a bad link reads nothing.
+    let value: Value = shared_maps(&f, &public_token).await.json().await.unwrap();
+    assert_eq!(value, json!({"maps":[]}));
+    for bad in ["", "short", &"x".repeat(43)] {
+        assert_eq!(shared_maps(&f, bad).await.status(), 404, "{bad}");
+    }
+
+    // Sharing the private map lets viewers follow it; unsharing one stops it.
+    let private_token = token(share(&f, &alice, private, true).await);
+    share(&f, &alice, public, false).await;
+    let value: Value = shared_maps(&f, &main_token).await.json().await.unwrap();
+    assert_eq!(
+        value,
+        json!({"maps":[{"projectId":private,"name":"Private","token":private_token}]})
+    );
+    // Deleting a linked map hides it too, and an unshared map reads nothing.
+    assert_eq!(
+        f.rpc("deleteProject", &alice, json!({"projectId":private}))
+            .await
+            .status(),
+        200
+    );
+    let value: Value = shared_maps(&f, &main_token).await.json().await.unwrap();
+    assert_eq!(value, json!({"maps":[]}));
+    share(&f, &alice, main, false).await;
+    assert_eq!(shared_maps(&f, &main_token).await.status(), 404);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn owners_list_the_share_links_of_their_maps_at_once() {
+    let f = Fixture::new("http://localhost:5173").await;
+    let alice = f.credential("alice").await;
+    let bob = f.credential("bob").await;
+    let shared_map = map_linking(&f, &alice, "Shared", &[]).await;
+    let link = share(&f, &alice, shared_map, true).await["token"].clone();
+    let private = map_linking(&f, &alice, "Private", &[]).await;
+    let bobs = map_linking(&f, &bob, "Bob's map", &[]).await;
+    share(&f, &bob, bobs, true).await;
+    let nowhere = Uuid::new_v4();
+    let mut expected = vec![
+        json!({"projectId":shared_map,"token":link}),
+        json!({"projectId":private,"token":null}),
+    ];
+    expected.sort_by_key(|value| value["projectId"].as_str().unwrap().to_owned());
+    // Only the account's own maps answer; others are left out, not refused.
+    let response = f
+        .rpc(
+            "listShareLinks",
+            &alice,
+            json!({"projectIds":[shared_map, private, bobs, nowhere]}),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let value: Value = response.json().await.unwrap();
+    assert_eq!(value, json!({ "links": expected }));
+    let args = json!({"projectIds":[shared_map]});
+    assert_eq!(f.rpc("listShareLinks", "", args).await.status(), 401);
+    let many: Vec<Uuid> = (0..101).map(|_| Uuid::new_v4()).collect();
+    assert_eq!(
+        f.rpc("listShareLinks", &alice, json!({ "projectIds": many }))
+            .await
+            .status(),
+        400
+    );
+    f.close().await;
+}
+
 /// Every op in a document's history and its whole state, deleted tree nodes
 /// and their metadata included, as text.
 fn everything(bytes: &[u8]) -> String {

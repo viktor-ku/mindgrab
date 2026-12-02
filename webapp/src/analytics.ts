@@ -45,6 +45,10 @@ export interface AnalyticsEvents {
   sign_in_started: { project_count: number };
   signed_out: Record<string, never>;
   anonymous_maps_claimed: { count: number };
+  map_idea_linked: Record<string, never>;
+  map_idea_opened: Record<string, never>;
+  map_idea_peeked: Record<string, never>;
+  map_idea_copied: Record<string, never>;
 }
 export type AnalyticsEvent = keyof AnalyticsEvents;
 

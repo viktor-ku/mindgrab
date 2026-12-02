@@ -12,7 +12,11 @@ import {
 } from "solid-js";
 import { makeEventListener } from "@solid-primitives/event-listener";
 import { debounce } from "@solid-primitives/scheduled";
-import { createQuery } from "@tanstack/solid-query";
+import {
+  createQueries,
+  createQuery,
+  keepPreviousData,
+} from "@tanstack/solid-query";
 import { QUICK_RETRIES, saveRetryDelay } from "./query-client";
 import { Node } from "./App";
 import { track } from "./analytics";
@@ -20,6 +24,7 @@ import {
   BrandMark,
   FitMapIcon,
   MinusIcon,
+  OpenMapIcon,
   OutlineIcon,
   PlusIcon,
 } from "./icons";
@@ -32,15 +37,22 @@ import {
 } from "./mind-map";
 import type { NodeSize } from "./mind-map";
 import { MapLinks } from "./MapLinks";
+import { type MapIdeaLook, type MapShape, mapShape } from "./map-thumb";
 import { NoteHeading, NoteView } from "./NotesPanel";
 import { Outline } from "./Outline";
 import { createPresence } from "./presence";
-import { openProjectDocument, type ProjectDocument } from "./project-document";
+import {
+  openProjectDocument,
+  type ProjectDocument,
+  readProject,
+} from "./project-document";
 import { createReplaceableProjectView } from "./project-view";
 import {
+  fetchSharedMaps,
   fetchSharedProject,
   SharedProjectError,
   sharedProjectSocket,
+  shareUrl,
 } from "./shared-project";
 import { type SideTab, SidePanel } from "./SidePanel";
 import { panelEdges, panelInsets } from "./view-insets";
@@ -48,6 +60,18 @@ import { press } from "./press";
 
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 2.5;
+
+// A shared map read through its own link, drawn small on a map idea.
+async function sharedMapShape(token: string, signal: AbortSignal) {
+  const data = await fetchSharedProject(token, signal);
+  const doc = openProjectDocument(data.projectId, [decodeBase64(data.data)]);
+  try {
+    const state = readProject(doc);
+    return state.status === "ready" ? mapShape(state.view) : null;
+  } finally {
+    doc.destroy();
+  }
+}
 
 // A read-only, live view of a project opened from its share link. It keeps
 // the document in memory only: nothing touches the viewer's own projects, and
@@ -189,6 +213,63 @@ export function SharedProject(props: { token: string }) {
       status() === "ready" ? `${name()} · Mindgrab` : "Shared map · Mindgrab";
   });
 
+  // The maps this map's ideas link to that viewers may open: the owner's
+  // maps that are shared too. Asked again when the linked maps change, and on
+  // focus and reconnect, so a link the owner turns on or off shows without a
+  // reload. Every other linked map shows as private.
+  const linkedIds = () => view()?.maps() ?? [];
+  const followable = createQuery(() => ({
+    queryKey: ["shared-maps", props.token, linkedIds()],
+    queryFn: ({ signal }) => fetchSharedMaps(props.token, signal),
+    enabled: !revoked() && linkedIds().length > 0,
+    // The maps known so far stay shown while a changed set is read.
+    placeholderData: keepPreviousData,
+    retry: (failures, error) =>
+      failures < QUICK_RETRIES &&
+      error instanceof SharedProjectError &&
+      error.kind === "retry",
+    retryDelay: saveRetryDelay,
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+  }));
+  const followableMaps = createMemo(
+    () => new Map((followable.data ?? []).map((map) => [map.projectId, map])),
+  );
+  // Each followable map's shape, read through its own link. A shape that
+  // can't be read is left out; the map idea still shows its name.
+  const shapes = createQueries(() => ({
+    queries: [...followableMaps().values()].map((map) => ({
+      queryKey: ["shared-map-shape", map.token],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        sharedMapShape(map.token, signal),
+      enabled: !revoked(),
+      refetchOnWindowFocus: true,
+    })),
+  }));
+  const shapeOf = createMemo(() => {
+    const byToken = new Map<string, MapShape>();
+    [...followableMaps().values()].forEach((map, index) => {
+      const shape = shapes[index]?.data;
+      if (shape) byToken.set(map.token, shape);
+    });
+    return byToken;
+  });
+  function mapLook(id: string): MapIdeaLook | undefined {
+    const map = view()?.map(id);
+    if (!map) return;
+    const followed = followableMaps().get(map);
+    if (followed)
+      return {
+        kind: "ready",
+        name: followed.name ?? "",
+        shape: shapeOf().get(followed.token),
+      };
+    // A map just linked is not known yet; one that can't be read is private.
+    if (followable.isPending || followable.isPlaceholderData)
+      return { kind: "loading" };
+    return { kind: "private" };
+  }
+
   const forest = () => view()?.forest() ?? [];
   const details = createMemo(() => nodeDetails(forest()));
   const [collapsedIds, setCollapsedIds] = createSignal(new Set<string>());
@@ -272,6 +353,12 @@ export function SharedProject(props: { token: string }) {
       if (selectedNote() && !sideOpen()) setSideTab("notes");
     });
   }
+  // The map the selected idea links to, when viewers may open it.
+  const selectedMap = () => {
+    const id = selectedId();
+    const map = id ? view()?.map(id) : undefined;
+    return map ? followableMaps().get(map) : undefined;
+  };
   // Ideas the owner deletes stop being selected.
   createEffect(() => {
     const id = selectedId();
@@ -592,6 +679,7 @@ export function SharedProject(props: { token: string }) {
                       note={!!view()?.note(id).trim()}
                       descendants={details().get(id)?.descendants ?? 0}
                       collapsed={collapsedIds().has(id)}
+                      map={mapLook(id)}
                       onToggleCollapse={() => toggleCollapse(id)}
                       onSize={(size) => measureNode(id, size)}
                       onSelect={() => {
@@ -712,6 +800,18 @@ export function SharedProject(props: { token: string }) {
             >
               <OutlineIcon open={outlineOpen()} />
             </button>
+            <Show when={selectedMap()}>
+              {(map) => (
+                <a
+                  href={shareUrl(map().token)}
+                  class="map-control inline-flex shrink-0 items-center gap-1.5"
+                  title={`Open ${map().name?.trim() || "this map"}`}
+                >
+                  <OpenMapIcon class="size-4" />
+                  Open map
+                </a>
+              )}
+            </Show>
           </Show>
         </section>
         <a

@@ -266,10 +266,14 @@ pub async fn rpc(
             let body = read(method, body).await?;
             return shared(&app, &headers, &body).await;
         }
+        "getSharedMaps" => {
+            let body = read(method, body).await?;
+            return shared_maps(&app, &headers, &body).await;
+        }
         "createProject" | "deleteProject" | "mergeProject" | "commandProject" | "setShareLink"
         | "setPreferences" => app.config.same_origin(&headers)?,
         "listProjects" | "getProjectSnapshot" | "getProjectState" | "getShareLink"
-        | "listPreferences" => {}
+        | "listShareLinks" | "listPreferences" => {}
         _ => unreachable!(),
     }
     let user = app.auth.identify(&headers).await?;
@@ -404,6 +408,22 @@ pub async fn rpc(
             let args: ProjectId = parse(&headers, &body)?;
             let token: Option<String> = sqlx::query_scalar("SELECT share_token FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(args.project_id).bind(user.id).fetch_optional(&app.pool).await?.ok_or_else(ApiError::missing)?;
             Ok(Json(json!({"projectId":args.project_id,"token":token})).into_response())
+        }
+        "listShareLinks" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Args {
+                project_ids: Vec<Uuid>,
+            }
+            let args: Args = parse(&headers, &body)?;
+            if args.project_ids.len() > MAX_LISTED_LINKS {
+                return Err(ApiError::invalid());
+            }
+            // The account's maps among those asked about, each with its link
+            // if it has one. A map missing from the answer is not in the
+            // cloud, or not this account's.
+            let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as("SELECT id,share_token FROM mindgrab_loro.projects WHERE id=ANY($1) AND owner_id=$2 AND NOT deleted ORDER BY id").bind(&args.project_ids).bind(user.id).fetch_all(&app.pool).await?;
+            Ok(Json(json!({"links":rows.into_iter().map(|(id,token)|json!({"projectId":id,"token":token})).collect::<Vec<_>>()})).into_response())
         }
         "setShareLink" => {
             #[derive(Deserialize)]
@@ -797,6 +817,47 @@ async fn shared(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result
     value["name"] = json!(project.name);
     value["linkStyle"] = json!(style);
     Ok(Json(value).into_response())
+}
+/// The most maps `listShareLinks` answers for at once.
+const MAX_LISTED_LINKS: usize = 100;
+/// The maps a shared map's ideas link to that its viewers may follow: the
+/// owner's maps that have a share link of their own, with that link. Any other
+/// linked map is left out, so a viewer cannot tell a private map from one that
+/// was deleted or belongs to someone else. The links come from the shared copy
+/// itself, never from the viewer, so this tells nothing about maps the shared
+/// map does not link to.
+///
+/// This is its own request, apart from `getSharedProject`: reading the links
+/// decodes the copy, which only a map with map ideas needs, and viewers ask
+/// again only when the set of linked maps changes, not on every revision.
+async fn shared_maps(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result<Response> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        token: String,
+    }
+    let args: Args = parse(headers, body)?;
+    let project = shared_view(app, &args.token).await?;
+    let view = project.view.ok_or_else(ApiError::unavailable)?;
+    let linked = {
+        let permit = app.compute.acquire(project.owner_id).await?;
+        compute::run(&permit, move || {
+            Ok(mindgrab_state::Project::from_snapshot(&view)?
+                .view()?
+                .linked_maps())
+        })
+        .await?
+    };
+    let linked: Vec<Uuid> = linked
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    let rows: Vec<(Uuid, Option<String>, String)> = if linked.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as("SELECT id,name,share_token FROM mindgrab_loro.projects WHERE id=ANY($1) AND owner_id=$2 AND share_token IS NOT NULL AND NOT deleted AND snapshot IS NOT NULL ORDER BY id").bind(&linked).bind(project.owner_id).fetch_all(&app.pool).await?
+    };
+    Ok(Json(json!({"maps":rows.into_iter().map(|(id,name,token)|json!({"projectId":id,"name":name,"token":token})).collect::<Vec<_>>()})).into_response())
 }
 /// Read-only revision notifications for a shared project. The link itself is
 /// the credential, so the socket closes as soon as it is revoked.

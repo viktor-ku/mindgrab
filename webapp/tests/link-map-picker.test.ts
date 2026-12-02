@@ -1,0 +1,91 @@
+import { expect, test } from "bun:test";
+import {
+  filterMaps,
+  type LinkMapChoice,
+  linkMapRows,
+  usedInLabel,
+} from "../src/link-map-picker";
+
+const map = (name: string, id = name): LinkMapChoice => ({
+  id,
+  name,
+  usedIn: 0,
+});
+
+const names = (maps: LinkMapChoice[]) => maps.map((choice) => choice.name);
+
+const MAPS = [
+  map("Spring launch"),
+  map("Contractor hires"),
+  map("hiring loop"),
+  map("Q4 hiring"),
+  map("Hiring Loop v2"),
+];
+
+test("an empty filter keeps every map, by name and ignoring case", () => {
+  expect(names(filterMaps(MAPS, ""))).toEqual([
+    "Contractor hires",
+    "hiring loop",
+    "Hiring Loop v2",
+    "Q4 hiring",
+    "Spring launch",
+  ]);
+  expect(names(filterMaps(MAPS, "   "))).toHaveLength(MAPS.length);
+});
+
+test("names that start with the filter come before names that hold it", () => {
+  expect(names(filterMaps(MAPS, "HIR"))).toEqual([
+    "hiring loop",
+    "Hiring Loop v2",
+    "Contractor hires",
+    "Q4 hiring",
+  ]);
+});
+
+test("the filter ignores the spaces around it and drops maps it is not in", () => {
+  expect(names(filterMaps(MAPS, "  loop "))).toEqual([
+    "hiring loop",
+    "Hiring Loop v2",
+  ]);
+  expect(filterMaps(MAPS, "budget")).toEqual([]);
+});
+
+test("numbers in names sort by value, and equal names keep a steady order", () => {
+  expect(
+    filterMaps(
+      [map("Plan 10"), map("Plan 2"), map("plan", "b"), map("Plan", "a")],
+      "plan",
+    ).map((choice) => choice.id),
+  ).toEqual(["a", "b", "Plan 2", "Plan 10"]);
+});
+
+test("linking offers a new map named after the filter, last", () => {
+  expect(linkMapRows(MAPS, " Interview ", "link")).toEqual([
+    { kind: "new", name: "Interview" },
+  ]);
+  const rows = linkMapRows(MAPS, "hiring", "link");
+  expect(rows.at(-1)).toEqual({ kind: "new", name: "hiring" });
+  expect(
+    rows.slice(0, -1).map((row) => row.kind === "map" && row.map.name),
+  ).toEqual(["hiring loop", "Hiring Loop v2", "Q4 hiring"]);
+});
+
+test("no new map when the filter is empty or already names a map", () => {
+  expect(linkMapRows(MAPS, "", "link").some((row) => row.kind === "new")).toBe(
+    false,
+  );
+  expect(
+    linkMapRows(MAPS, "Hiring loop ", "link").some((row) => row.kind === "new"),
+  ).toBe(false);
+});
+
+test("copying never offers a new map", () => {
+  expect(linkMapRows(MAPS, "Interview", "copy")).toEqual([]);
+  expect(linkMapRows([], "Interview", "copy")).toEqual([]);
+});
+
+test("the line under a map counts the maps that use it", () => {
+  expect(usedInLabel(0)).toBeUndefined();
+  expect(usedInLabel(1)).toBe("Used in 1 map");
+  expect(usedInLabel(3)).toBe("Used in 3 maps");
+});

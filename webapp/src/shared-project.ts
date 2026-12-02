@@ -34,10 +34,11 @@ export function shareUrl(token: string) {
   return new URL(`/s/${token}`, window.location.origin).toString();
 }
 
-export async function fetchSharedProject(token: string, signal?: AbortSignal) {
+// Reads `method` for the share link `token`, as anyone holding it may.
+async function readShared(method: string, token: string, signal?: AbortSignal) {
   let response: Response;
   try {
-    response = await fetch(backendEndpoint("/api/getSharedProject.php"), {
+    response = await fetch(backendEndpoint(`/api/${method}.php`), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token }),
@@ -52,7 +53,30 @@ export async function fetchSharedProject(token: string, signal?: AbortSignal) {
   if (response.status === 404 || response.status === 400)
     throw new SharedProjectError("missing");
   if (!response.ok) throw new SharedProjectError("retry");
-  return shared.parse(await response.json());
+  return (await response.json()) as unknown;
+}
+
+export async function fetchSharedProject(token: string, signal?: AbortSignal) {
+  return shared.parse(await readShared("getSharedProject", token, signal));
+}
+
+// The maps a shared map's ideas link to that its viewers may open: the
+// owner's maps that are shared too, each with its own link. A linked map that
+// is not listed shows as private.
+const sharedMaps = z.object({
+  maps: z.array(
+    z.object({
+      projectId: z.string().uuid(),
+      name: z.string().nullable(),
+      token: z.string(),
+    }),
+  ),
+});
+export type SharedMap = z.infer<typeof sharedMaps>["maps"][number];
+
+export async function fetchSharedMaps(token: string, signal?: AbortSignal) {
+  return sharedMaps.parse(await readShared("getSharedMaps", token, signal))
+    .maps;
 }
 
 // Revision notifications; the socket closes once the link is revoked.

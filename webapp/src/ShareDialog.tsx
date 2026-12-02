@@ -23,6 +23,9 @@ export function ShareDialog(props: {
   // Starts sign-in; absent while signed in or while the account is checked.
   onSignIn?: () => void;
   onShared?: (enabled: boolean) => void;
+  // The maps this map's ideas link to. Viewers see the ones without a share
+  // link of their own as private.
+  linkedMaps?: { id: string; name: string }[];
 }) {
   let linkField: HTMLInputElement | undefined;
   let linkSwitch: HTMLButtonElement | undefined;
@@ -70,6 +73,65 @@ export function ShareDialog(props: {
       props.onShared?.(enabled);
     },
   }));
+  // The linked maps' own links, read together. The map itself is shared by
+  // the switch above.
+  const linkedIds = () =>
+    [
+      ...new Set(
+        (props.linkedMaps ?? [])
+          .map((map) => map.id)
+          .filter((id) => id !== props.projectId),
+      ),
+    ].sort();
+  const linkedKey = () =>
+    ["share-links", props.ownerId ?? null, linkedIds()] as const;
+  const linkedLinks = createQuery(() => ({
+    queryKey: linkedKey(),
+    enabled: props.open && available() && linkedIds().length > 0,
+    queryFn: ({ queryKey: [, , ids], signal }) => api().shareLinks(ids, signal),
+    retry: false,
+    gcTime: 0,
+  }));
+  // Linked maps without a link: those in the cloud can be shared from here;
+  // the others are not in the cloud yet.
+  const unshared = () => {
+    const links = linkedLinks.data;
+    if (!links) return { shareable: [], elsewhere: 0 };
+    const shareable = linkedIds().filter(
+      (id) => links.has(id) && !links.get(id),
+    );
+    return {
+      shareable,
+      elsewhere: linkedIds().filter((id) => !links.has(id)).length,
+    };
+  };
+  const privateCount = () => unshared().shareable.length + unshared().elsewhere;
+  const shareLinked = createMutation(() => ({
+    mutationKey: ["share-link", "linked", props.projectId],
+    mutationFn: (ids: string[]) =>
+      Promise.all(
+        ids.map(async (id) => {
+          const token = await api().setShareLink(
+            id,
+            true,
+            new AbortController().signal,
+          );
+          queryClient.setQueryData(
+            ["share-link", props.ownerId ?? null, id],
+            token,
+          );
+        }),
+      ),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: linkedKey() }),
+  }));
+  createEffect(
+    on(
+      () => props.open,
+      (open) => {
+        if (open) shareLinked.reset();
+      },
+    ),
+  );
   const token = () => link.data ?? undefined;
   const url = () => {
     const value = token();
@@ -193,6 +255,54 @@ export function ShareDialog(props: {
             Turning the link off stops it working. Turning it on again creates a
             new link.
           </p>
+          <Show when={privateCount()}>
+            {(count) => (
+              <div class="mt-4 rounded-md bg-stone-100 p-3 text-sm leading-6 text-stone-600">
+                <p>
+                  This map links {count()}{" "}
+                  {count() === 1 ? "map that isn’t" : "maps that aren’t"}{" "}
+                  shared. Viewers will see {count() === 1 ? "it" : "them"} as
+                  private.
+                </p>
+                <Show when={unshared().elsewhere}>
+                  {(elsewhere) => (
+                    <p class="mt-1">
+                      {elsewhere() === count()
+                        ? count() === 1
+                          ? "It isn’t"
+                          : "They aren’t"
+                        : elsewhere() === 1
+                          ? "One of them isn’t"
+                          : `${elsewhere()} of them aren’t`}{" "}
+                      in Mindgrab Cloud, so {elsewhere() === 1 ? "it" : "they"}{" "}
+                      can’t be shared from here.
+                    </p>
+                  )}
+                </Show>
+                <Show when={unshared().shareable.length}>
+                  <button
+                    type="button"
+                    class="map-control outlined mt-2"
+                    disabled={shareLinked.isPending || linkedLinks.isFetching}
+                    {...press(() => shareLinked.mutate(unshared().shareable))}
+                  >
+                    {shareLinked.isPending
+                      ? "Sharing…"
+                      : unshared().shareable.length === privateCount()
+                        ? privateCount() === 1
+                          ? "Share it too"
+                          : "Share them too"
+                        : `Share ${unshared().shareable.length} of them`}
+                  </button>
+                </Show>
+                <Show when={shareLinked.isError}>
+                  <p role="alert" class="mt-2 text-bad">
+                    Couldn’t share every linked map. Retry in a moment.
+                  </p>
+                </Show>
+              </div>
+            )}
+          </Show>
         </Show>
         <p role="status" class="mt-4 text-sm text-stone-600">
           {toggle.isPending

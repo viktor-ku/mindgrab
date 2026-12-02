@@ -1,0 +1,259 @@
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  type JSX,
+  Match,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js";
+import { Dialog } from "./Dialog";
+import { PlusIcon, SearchIcon } from "./icons";
+import {
+  type LinkMapChoice,
+  type LinkMapMode,
+  type LinkMapRow,
+  linkMapRows,
+  usedInLabel,
+} from "./link-map-picker";
+import { MapThumb } from "./map-thumb";
+import { press } from "./press";
+
+export type { LinkMapChoice } from "./link-map-picker";
+
+interface LinkMapPickerProps {
+  open: boolean;
+  // The filter it opens with, all selected: the idea's text.
+  initialQuery: string;
+  // The other maps, without the open one; undefined while they load.
+  maps: LinkMapChoice[] | undefined;
+  // The map the idea links to already, marked in the list.
+  current?: string;
+  // The picked map, with its name for the notice that says so.
+  onLink: (id: string, name: string) => void;
+  onCopy: (id: string) => void;
+  // Makes a map with this name and links the idea to it.
+  onCreate: (name: string) => void;
+  onClose: () => void;
+}
+
+const MODES: { mode: LinkMapMode; label: string; detail: string }[] = [
+  { mode: "link", label: "Link", detail: "Stays in sync" },
+  { mode: "copy", label: "Copy its ideas", detail: "Yours to change" },
+];
+
+// Chooses the map an idea stands for: linked, so the idea follows that map,
+// or copied in as the idea's children. Typing filters the maps by name; the
+// arrows move through them and Enter takes the highlighted one.
+export function LinkMapPicker(props: LinkMapPickerProps): JSX.Element {
+  return (
+    <Dialog
+      open={props.open}
+      onClose={props.onClose}
+      title="Choose a map"
+      closeLabel="Close map picker"
+      variant="center"
+      size="small"
+    >
+      {/* Mounted afresh on each open, so it starts from the idea's text. */}
+      <Show when={props.open}>
+        <PickerBody {...props} />
+      </Show>
+    </Dialog>
+  );
+}
+
+function PickerBody(props: LinkMapPickerProps) {
+  let input!: HTMLInputElement;
+  let list: HTMLDivElement | undefined;
+  const listId = createUniqueId();
+  const [mode, setMode] = createSignal<LinkMapMode>("link");
+  const [query, setQuery] = createSignal(props.initialQuery);
+  const [index, setIndex] = createSignal(0);
+  // Nothing to choose until the maps are read: a new map offered meanwhile
+  // would take an Enter meant for a map of that name. A memo, so the key
+  // handlers read the rows rather than the query behind `maps`.
+  const rows = createMemo(() =>
+    props.maps ? linkMapRows(props.maps, query(), mode()) : [],
+  );
+  // The highlighted row, kept in the list as it shrinks.
+  const active = () => Math.min(index(), rows().length - 1);
+  const optionId = (at: number) => `${listId}-${at}`;
+
+  onMount(() => {
+    input.focus();
+    input.select();
+  });
+
+  const choose = (row: LinkMapRow | undefined) => {
+    if (!row) return;
+    if (row.kind === "new") props.onCreate(row.name);
+    else if (mode() === "copy") props.onCopy(row.map.id);
+    else props.onLink(row.map.id, row.map.name);
+  };
+
+  const move = (step: number) => {
+    const count = rows().length;
+    if (!count) return;
+    const next = (active() + step + count) % count;
+    setIndex(next);
+    list
+      ?.querySelector(`#${CSS.escape(optionId(next))}`)
+      ?.scrollIntoView({ block: "nearest" });
+  };
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      move(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      choose(rows()[active()]);
+    }
+  };
+
+  const empty = () =>
+    props.maps?.length === 0
+      ? "There are no other maps yet."
+      : `No map is called “${query().trim()}”.`;
+
+  return (
+    <div class="link-map-picker">
+      <fieldset class="link-map-modes" aria-label="How to add the map">
+        <For each={MODES}>
+          {(option) => (
+            <button
+              type="button"
+              class="link-map-mode"
+              aria-pressed={mode() === option.mode}
+              {...press(() => {
+                setMode(option.mode);
+                setIndex(0);
+                input.focus();
+              })}
+            >
+              <span class="link-map-mode-label">{option.label}</span>
+              <span class="link-map-mode-detail">{option.detail}</span>
+            </button>
+          )}
+        </For>
+      </fieldset>
+      <label class="link-map-filter">
+        <SearchIcon class="size-4 shrink-0" />
+        <input
+          ref={input}
+          type="text"
+          autofocus
+          autocomplete="off"
+          spellcheck={false}
+          role="combobox"
+          aria-label="Filter maps by name"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={active() >= 0 ? optionId(active()) : undefined}
+          value={query()}
+          onInput={(e) => {
+            setQuery(e.currentTarget.value);
+            setIndex(0);
+          }}
+          onKeyDown={onKeyDown}
+        />
+      </label>
+      <div
+        ref={list}
+        id={listId}
+        class="link-map-list"
+        role="listbox"
+        aria-label="Maps"
+      >
+        <Switch>
+          <Match when={!props.maps}>
+            <p class="link-map-note">Loading maps…</p>
+          </Match>
+          <Match when={!rows().length}>
+            <p class="link-map-note">{empty()}</p>
+          </Match>
+        </Switch>
+        <For each={rows()}>
+          {(row, at) => (
+            <>
+              <Show when={row.kind === "new" && at() > 0}>
+                <div class="link-map-divider" aria-hidden="true" />
+              </Show>
+              <div
+                id={optionId(at())}
+                class="link-map-row"
+                role="option"
+                tabIndex={-1}
+                aria-selected={active() === at()}
+                onMouseMove={() => setIndex(at())}
+                {...press(() => choose(row))}
+              >
+                <Switch>
+                  <Match when={row.kind === "map" && row.map}>
+                    {(map) => (
+                      <>
+                        <span class="link-map-text">
+                          <span class="link-map-name">
+                            {map().name}
+                            <Show when={map().id === props.current}>
+                              <span class="link-map-current">Linked</span>
+                            </Show>
+                          </span>
+                          <Show when={usedInLabel(map().usedIn)}>
+                            {(label) => (
+                              <span class="link-map-detail">{label()}</span>
+                            )}
+                          </Show>
+                        </span>
+                        <span class="link-map-thumb">
+                          <MapThumb shape={map().shape} />
+                        </span>
+                      </>
+                    )}
+                  </Match>
+                  <Match when={row.kind === "new" && row.name}>
+                    {(name) => (
+                      <>
+                        <span class="link-map-text">
+                          <span class="link-map-name">New map “{name()}”</span>
+                          <span class="link-map-detail">
+                            Empty, and linked here
+                          </span>
+                        </span>
+                        <span class="link-map-thumb link-map-new">
+                          <PlusIcon class="size-4" />
+                        </span>
+                      </>
+                    )}
+                  </Match>
+                </Switch>
+              </div>
+            </>
+          )}
+        </For>
+      </div>
+      <div class="link-map-footer">
+        <button
+          type="button"
+          class="map-control outlined"
+          {...press(props.onClose)}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="primary-button"
+          disabled={active() < 0}
+          {...press(() => choose(rows()[active()]))}
+        >
+          {mode() === "copy" ? "Copy" : "Link"}
+        </button>
+      </div>
+    </div>
+  );
+}
