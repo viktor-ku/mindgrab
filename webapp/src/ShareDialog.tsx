@@ -105,7 +105,7 @@ export function ShareDialog(props: {
   // shared from here; the others are not this account's cloud maps (not
   // saved there yet, or another account's).
   const unshared = () => {
-    const links = linkedLinks.data;
+    const links = held(linkedLinks);
     if (!links) return { shareable: [], elsewhere: 0, names: [] };
     const missing = linkedIds().filter((id) => !links.get(id));
     const names = new Map(
@@ -153,7 +153,7 @@ export function ShareDialog(props: {
       },
     ),
   );
-  const token = () => link.data ?? undefined;
+  const token = () => held(link) ?? undefined;
   const url = () => {
     const value = token();
     return value ? shareUrl(value) : "";
@@ -385,6 +385,18 @@ export function ShareDialog(props: {
       </Show>
     </Dialog>
   );
+}
+
+// A query's data, read only once it has some. Reading data a query lacks
+// (disabled, loading, or failed before any arrived) ties the reader to it,
+// and each later update of the query then suspends the route and detaches
+// the canvas (see keepList in App). The dialog is mounted while closed.
+function held<T>(query: {
+  isPending: boolean;
+  isLoadingError: boolean;
+  data: T | undefined;
+}) {
+  return query.isPending || query.isLoadingError ? undefined : query.data;
 }
 
 // Up to three names, then how many more: “A, B, C and 2 more”.

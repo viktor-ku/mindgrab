@@ -50,6 +50,8 @@ class Backend {
   meGate?: ReturnType<typeof deferred>;
   // Fails this many "recent projects" requests with a transient 503.
   recentFailures = 0;
+  // Fails this many share link reads the same way.
+  shareLinkFailures = 0;
   meStarted = false;
   // Holds registrations, which keeps a migration at its pending marker.
   registerGate?: ReturnType<typeof deferred>;
@@ -180,6 +182,14 @@ class Backend {
         this.advance(projectId);
       }
       return route.fulfill({ json: { deleted: true } });
+    }
+    if (url.pathname === "/api/getShareLink.php") {
+      if (this.shareLinkFailures > 0) {
+        this.shareLinkFailures--;
+        return error(503, "unavailable");
+      }
+      const { projectId } = request.postDataJSON();
+      return route.fulfill({ json: { projectId, token: null } });
     }
     const operation = url.pathname;
     const { projectId: id } =
@@ -852,4 +862,46 @@ test("cloud saving off for all maps applies to a map without its own, until the 
     "the map's own cloud saving to reach the cloud",
   );
   await expectSilence();
+});
+
+test("the share dialog checks its link without taking the map out of the page", async () => {
+  await login();
+  await cloudSaved();
+  // The closed dialog reads the link. Each update of a query read while it
+  // had no data suspended the page, which detached the map and dropped focus.
+  await page.evaluate(() => {
+    const counter = window as unknown as { canvasDetached: number };
+    counter.canvasDetached = 0;
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const removed of record.removedNodes)
+          if (
+            removed instanceof Element &&
+            (removed.matches("[aria-label='Mind map canvas']") ||
+              removed.querySelector("[aria-label='Mind map canvas']"))
+          )
+            counter.canvasDetached++;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+  backend.shareLinkFailures = 1;
+  await projectMenu("Share link");
+  const failed = page.getByText("Could not reach Mindgrab Cloud", {
+    exact: false,
+  });
+  await failed.waitFor();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await failed.waitFor({ state: "hidden" });
+  const share = page.getByRole("switch", {
+    name: "Anyone with the link can view",
+  });
+  expect(await share.getAttribute("aria-checked")).toBe("false");
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { canvasDetached: number }).canvasDetached,
+    ),
+  ).toBe(0);
+  // Retry hands focus to the switch, which stayed in the page.
+  expect(
+    await share.evaluate((element) => element === document.activeElement),
+  ).toBe(true);
 });
