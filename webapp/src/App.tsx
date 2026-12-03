@@ -190,6 +190,12 @@ import {
   flagLateEdits,
   waitingToCopy,
 } from "./anonymous-claims";
+import {
+  importedHere,
+  importReroutes,
+  relinkContent,
+  relinkImported,
+} from "./import-reroutes";
 import { LoroApi, SyncError } from "./loro-api";
 import type {
   DropTarget,
@@ -4956,27 +4962,43 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         await adoptDraft(owner);
         if (owner !== repository || disposed) return;
       }
+      // A backup of a map that is here imports as a copy, whose links
+      // still lead where the map's do.
+      const here = !!id && (await importedHere(owner, id));
       const kept = await importId(owner, id);
       if (owner !== repository || disposed) {
         await kept?.release?.();
         return;
       }
+      // Its links follow the maps imported earlier under new ids.
       const handle = await owner
-        .importContent(content, kept?.id)
+        .importContent(
+          relinkContent(content, await importReroutes(owner)),
+          kept?.id,
+        )
         .catch(async (error: unknown) => {
           await kept?.release?.();
           throw error;
         });
       // A map that took its registered id records it; one that could not
-      // gives it back. Unrecorded, its sync registers it again, harmlessly.
+      // gives it back, unless another tab's import took it meanwhile.
+      // Unrecorded, its sync registers it again, harmlessly.
       if (kept?.release) {
-        if (handle.id !== kept.id) await kept.release();
-        else
+        if (handle.id !== kept.id) {
+          if (!(await owner.hasProject(kept.id))) await kept.release();
+        } else
           await owner
             .markCloudAttempted(handle.id)
             .then(() => owner.markRegistered(handle.id))
             .catch(() => {});
       }
+      // Its id was taken elsewhere, so it took a fresh one: links to the old
+      // one, from the maps here and those imported later, lead to it.
+      if (id && !here && handle.id !== id && !(await owner.hasProject(id)))
+        await owner
+          .markImportedAs(id, handle.id)
+          .then(async () => relinkImported(owner, await importReroutes(owner)))
+          .catch(() => {});
       if (owner !== repository || disposed) {
         await handle.close();
         return;

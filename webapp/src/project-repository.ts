@@ -39,6 +39,9 @@ interface DeletedMark {
   // Deleted on another device: the cloud said the account deleted it.
   elsewhere?: boolean;
 }
+// What a map imported under a fresh id, because the id its backup names was
+// taken elsewhere, took instead; see `ProjectRepository.importedAs`.
+const IMPORTED_AS = "importedAs/";
 const DEFAULT_OPEN_TIMEOUT_MS = 10_000;
 const TRIM_DELAY_MS = 1000;
 
@@ -1308,6 +1311,24 @@ export class ProjectRepository {
   async markCloudDeleted(id: string) {
     this.#assertOpen();
     await this.#catalog.setPreference(`${DELETED}${id}`, { cloud: false });
+  }
+
+  // The maps imported here under a fresh id because the id their backups
+  // name was taken elsewhere (another account's, or another map's in the
+  // cloud): each such id, with the id the map took instead. Links to the old
+  // id lead to the new one; see import-reroutes.ts.
+  async importedAs(): Promise<Map<string, string>> {
+    this.#assertOpen();
+    const moved = new Map<string, string>();
+    for (const [key, value] of await this.#catalog.preferences(IMPORTED_AS))
+      if (typeof value === "string" && isProjectId(value))
+        moved.set(key.slice(IMPORTED_AS.length), value);
+    return moved;
+  }
+
+  async markImportedAs(original: string, id: string) {
+    this.#assertOpen();
+    await this.#catalog.setPreference(`${IMPORTED_AS}${original}`, id);
   }
 
   // Nothing uploads an anonymous map, whatever its cloud switch says.

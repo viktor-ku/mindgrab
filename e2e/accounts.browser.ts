@@ -699,47 +699,61 @@ test("a map copied to a new UUID keeps the links to it from the other copies", a
   await expectSilence();
 });
 
+// A backup of the map `id`, whose one idea links to the map `link`.
+const backup = (id: string, name = "Imported", link?: string) =>
+  JSON.stringify({
+    format: "mindgrab-project",
+    version: PROJECT_FILE_VERSION,
+    project: {
+      id,
+      name,
+      nodes: [
+        {
+          id: "root",
+          text: "Root",
+          color: "slate",
+          children: [],
+          ...(link && { map: link }),
+        },
+      ],
+    },
+  });
+// Imports a backup, which opens, and gives its map's id.
+async function upload(json: string) {
+  await page.evaluate(() =>
+    Object.defineProperty(window, "showOpenFilePicker", {
+      value: undefined,
+      configurable: true,
+    }),
+  );
+  const previous = await call("id");
+  const chooser = page.waitForEvent("filechooser");
+  await projectMenu("Import backup");
+  await (await chooser).setFiles({
+    name: "map.mindgrab.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(json),
+  });
+  await eventually(async () => (await call("id")) !== previous, "import");
+  await cloudSaved();
+  return call("id");
+}
+// Another account's map with this id.
+function takenElsewhere(id: string) {
+  backend.projects.set(id, { ownerId: B.id, doc: openProjectDocument(id) });
+}
+const cloudLink = (id: string) =>
+  backend.projects.get(id)?.doc.view().nodes[0]?.map;
+
 test("an imported backup keeps its map's id in the account, unless another account owns it", async () => {
   await login();
-  const backup = (id: string) =>
-    JSON.stringify({
-      format: "mindgrab-project",
-      version: PROJECT_FILE_VERSION,
-      project: {
-        id,
-        name: "Imported",
-        nodes: [{ id: "root", text: "Root", color: "slate", children: [] }],
-      },
-    });
-  const upload = async (json: string) => {
-    await page.evaluate(() =>
-      Object.defineProperty(window, "showOpenFilePicker", {
-        value: undefined,
-        configurable: true,
-      }),
-    );
-    const previous = await call("id");
-    const chooser = page.waitForEvent("filechooser");
-    await projectMenu("Import backup");
-    await (await chooser).setFiles({
-      name: "map.mindgrab.json",
-      mimeType: "application/json",
-      buffer: Buffer.from(json),
-    });
-    await eventually(async () => (await call("id")) !== previous, "import");
-    await cloudSaved();
-    return call("id");
-  };
   const free = crypto.randomUUID();
   expect(await upload(backup(free))).toBe(free);
   expect(backend.projects.get(free)?.ownerId).toBe(A.id);
   // Another account's id gives way before the copy is stored, so the copy
   // saves to the cloud under its own.
   const taken = crypto.randomUUID();
-  backend.projects.set(taken, {
-    ownerId: B.id,
-    doc: openProjectDocument(taken),
-  });
+  takenElsewhere(taken);
   const copy = await upload(backup(taken));
   expect(copy).not.toBe(taken);
   expect(backend.projects.get(taken)?.ownerId).toBe(B.id);
@@ -756,6 +770,44 @@ test("an imported backup keeps its map's id in the account, unless another accou
         !text.startsWith("Saved locally") && !text.startsWith("Imported"),
     ),
   ).toEqual([]);
+});
+
+test("linked backups whose ids are taken elsewhere stay linked, whichever is imported first", async () => {
+  await login();
+  const linked = async () => {
+    await page.locator('[data-map-link="ready"]').waitFor();
+    expect(await page.locator(".map-idea-subtitle").textContent()).toBe("Beta");
+  };
+  // Alpha first: its link leads nowhere until Beta arrives under a new id.
+  let beta = crypto.randomUUID();
+  takenElsewhere(beta);
+  let alpha = await upload(backup(crypto.randomUUID(), "Alpha", beta));
+  await page.locator('[data-map-link="missing"]').waitFor();
+  let moved = await upload(backup(beta, "Beta"));
+  expect(moved).not.toBe(beta);
+  await openAccountMap(alpha);
+  await linked();
+  await eventually(
+    async () => cloudLink(alpha) === moved,
+    "Alpha's new link to reach the cloud",
+  );
+  // Beta imported again is a copy: links keep leading to the first.
+  const again = await upload(backup(beta, "Beta"));
+  expect(again).not.toBe(moved);
+  const copy = await upload(backup(alpha, "Alpha", beta));
+  expect(copy).not.toBe(alpha);
+  await linked();
+  expect(cloudLink(copy)).toBe(moved);
+  expect(cloudLink(alpha)).toBe(moved);
+
+  // Beta first: Alpha's link follows it as Alpha comes in.
+  beta = crypto.randomUUID();
+  takenElsewhere(beta);
+  moved = await upload(backup(beta, "Beta"));
+  expect(moved).not.toBe(beta);
+  alpha = await upload(backup(crypto.randomUUID(), "Alpha", beta));
+  await linked();
+  expect(cloudLink(alpha)).toBe(moved);
 });
 
 // "Recipes" and "Home", whose first idea links to Recipes, both saved to the
