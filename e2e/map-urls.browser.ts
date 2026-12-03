@@ -411,6 +411,24 @@ test("Forward then Back at once leaves the map the address names", async () => {
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
 });
 
+test("deleting a map opened from a map idea goes back to that idea", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const start = await historyIndex();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await projectMenu("Delete map…");
+  const dialog = page.getByRole("dialog", { name: /Delete/ });
+  await dialog.getByRole("button", { name: "Delete map", exact: true }).click();
+  await opened(home);
+  await addressShows(home);
+  await selectedIs(idea);
+  // Back where it was opened from: the next Back leaves Home, rather than
+  // landing on Home again.
+  expect(await historyIndex()).toBe(start);
+});
+
 function sharedMaps() {
   const recipesId = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
   const homeId = "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b";

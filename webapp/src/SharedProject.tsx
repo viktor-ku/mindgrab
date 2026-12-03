@@ -37,7 +37,7 @@ import {
   nodeDetails,
   visibleMindMap,
 } from "./mind-map";
-import type { NodeSize } from "./mind-map";
+import type { MindMapNode, NodeSize } from "./mind-map";
 import { MapLinks } from "./MapLinks";
 import { type MapIdeaLook, type MapShape, mapShape } from "./map-thumb";
 import { NoteHeading, NoteView } from "./NotesPanel";
@@ -265,9 +265,27 @@ export function SharedProject(props: { token: string }) {
   // Each followable map's shape, read through its own link, for the first
   // few: each read is a whole map. The rest, and a shape that can't be read,
   // show a faint stand-in beside the map's name.
-  const drawn = createMemo(() =>
-    [...followableMaps().values()].slice(0, MAX_DRAWN_MAPS),
-  );
+  // The first ones as the map reads, top to bottom, so the stand-ins fall
+  // on the last cards rather than wherever the server listed them.
+  const drawn = createMemo(() => {
+    const maps = followableMaps();
+    const order: SharedMap[] = [];
+    const seen = new Set<string>();
+    const visit = (nodes: readonly MindMapNode[]) => {
+      for (const node of nodes) {
+        if (order.length >= MAX_DRAWN_MAPS) return;
+        const id = view()?.map(node.id);
+        const map = id ? maps.get(id) : undefined;
+        if (map && !seen.has(map.projectId)) {
+          seen.add(map.projectId);
+          order.push(map);
+        }
+        visit(node.next ?? []);
+      }
+    };
+    visit(view()?.forest() ?? []);
+    return order;
+  });
   const shapes = createQueries(() => ({
     queries: drawn().map((map) => ({
       queryKey: ["shared-map-shape", map.token],

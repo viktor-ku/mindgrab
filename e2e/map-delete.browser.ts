@@ -157,15 +157,15 @@ async function listedMaps(on = page) {
   // Each label is the name, then the id's start.
   return labels.map((label) => label.replace(/ · [0-9a-f]{8}$/, ""));
 }
-async function openMap(id: string) {
-  await page.getByRole("button", { name: "Project menu" }).click();
-  await page.getByRole("menuitem", { name: "Open map" }).first().click();
-  await page.locator("#saved-projects").waitFor();
-  await page
+async function openMap(id: string, on = page) {
+  await on.getByRole("button", { name: "Project menu" }).click();
+  await on.getByRole("menuitem", { name: "Open map" }).first().click();
+  await on.locator("#saved-projects").waitFor();
+  await on
     .getByRole("menuitem", { name: new RegExp(` · ${id.slice(0, 8)}$`) })
     .click();
-  await opened(id);
-  await ready();
+  await opened(id, on);
+  await ready(on);
 }
 async function link(idea: string, name: string) {
   await node(idea).click();
@@ -292,6 +292,33 @@ test("another tab with the deleted map open moves to another map", async () => {
   await notice("“Home” was deleted in another tab", other).waitFor();
   expect(await listedMaps(other)).toEqual(["Recipes"]);
   expect(await listedMaps()).toEqual(["Recipes"]);
+});
+
+test("a peek of a map deleted in another tab closes", async () => {
+  await rename("Recipes");
+  const recipes = await call("projectId");
+  await addChild(await rootId(), "Soups");
+  const home = await newMap("Home");
+  const cooking = await addChild(home.root, "Cooking");
+  await link(cooking, "Recipes");
+  await node(cooking).click();
+  await page.keyboard.press("Alt+p");
+  const peek = page.locator(".map-peek");
+  await peek.waitFor();
+
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl());
+  await ready(other);
+  await openMap(recipes, other);
+  await projectMenu("Delete map…", other);
+  await deleteDialog(other)
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await peek.waitFor({ state: "detached" });
+  await page.waitForSelector(
+    `[data-node-id="${cooking}"][data-map-link="missing"]`,
+  );
 });
 
 test("typing the open map's name shows it as the map that is open, not a new map", async () => {
@@ -497,7 +524,7 @@ test("signed in, deleting a map deletes its cloud copy, and no sync brings it ba
     await projectMenu("Delete map…", tab);
     await deleteDialog(tab)
       .getByText(
-        "“Home” will be deleted from this browser and from Mindgrab Cloud, and its share link will stop working.",
+        "“Home” will be deleted from this browser and from Mindgrab Cloud. If you shared it, its link stops working.",
       )
       .waitFor();
     await deleteDialog(tab)

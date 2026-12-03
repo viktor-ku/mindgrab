@@ -3227,9 +3227,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     cloud: boolean,
     ids: string[],
   ) {
-    if (!ownerId || !cloud || !ids.length) return new Map<string, string>();
+    if (!ownerId || !cloud || !ids.length)
+      return { links: new Map<string, string>(), read: true };
     try {
-      return await queryClient.fetchQuery({
+      const links = await queryClient.fetchQuery({
         queryKey: ["share-links", ownerId, ids] as const,
         queryFn: ({ signal }) =>
           new LoroApi(undefined, undefined, ownerId, queryClient).shareLinks(
@@ -3237,8 +3238,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             signal,
           ),
       });
+      return { links, read: true };
     } catch {
-      return new Map<string, string>();
+      return { links: new Map<string, string>(), read: false };
     }
   }
   async function exportMarkdown() {
@@ -3253,11 +3255,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const cloud = saving().cloud;
     // The save dialog opens straight away, while the press still counts as
     // one; the outline is written once the linked maps are read.
+    // Share links that couldn't be read (offline) leave linked maps written
+    // by name, and the notice says so.
+    let unread = false;
     const markdown = (async () => {
       const looks = ids.length
         ? await queryClient.ensureQueryData(mapLooksOptions(owner, ids))
         : new Map<string, MapIdeaLook>();
-      const links = await linkedShareLinks(ownerId, cloud, ids);
+      const { links, read } = await linkedShareLinks(ownerId, cloud, ids);
+      unread = !read;
       return projectMarkdown(
         name,
         roots,
@@ -3273,7 +3279,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     })();
     try {
       await writeMarkdownFile(name, markdown);
-      showNotice({ message: `Exported “${truncate(name, 40)}” as an outline` });
+      showNotice({
+        message: unread
+          ? `Exported “${truncate(name, 40)}” as an outline. Share links couldn’t be read, so linked maps are named instead`
+          : `Exported “${truncate(name, 40)}” as an outline`,
+      });
       track("project_exported", {
         format: "markdown",
         idea_count: details().size,
@@ -4012,7 +4022,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (
       current &&
       (!positionedNodes().has(current.idea) ||
-        view().map(current.idea) !== current.map)
+        view().map(current.idea) !== current.map ||
+        // Its map was deleted, here or elsewhere: nothing is left to show.
+        mapLook(current.map).kind === "missing")
     ) {
       setPeek(undefined);
       // Closed from elsewhere (another tab, undo): the keys go back to the map.
@@ -4680,6 +4692,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       const claim = (await owner.list({ includeClaims: true })).find(
         (entry) => entry.id === id,
       )?.claim;
+      // A map opened from a map idea goes back the way it came, as Back
+      // would: the idea it was opened from is selected again, and the
+      // history entry left behind is the deleted map's, not a second copy
+      // of the map that took its place.
+      const step = mapTrail().at(-1);
+      if (
+        !elsewhere &&
+        doc().id === id &&
+        step &&
+        step.from !== id &&
+        (await step.owner.hasProject(step.from).catch(() => false))
+      ) {
+        const [late, setLate] = createSignal(false);
+        const timer = setTimeout(() => setLate(true), 3000);
+        trailBack();
+        await until(() => doc().id !== id || late());
+        clearTimeout(timer);
+      }
       if (doc().id === id) {
         const others = (await target.list())
           .filter((entry) => entry.id !== id)
@@ -8249,11 +8279,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           <div class="flex flex-col gap-2 px-6 pt-4 pb-6 text-sm leading-6 text-stone-600">
             <p>
               “{truncate(view().name(), 60)}” will be deleted from this browser
+              <Show when={deletesCloudCopy()}> and from Mindgrab Cloud</Show>.
               <Show when={deletesCloudCopy()}>
                 {" "}
-                and from Mindgrab Cloud, and its share link will stop working
+                If you shared it, its link stops working.
               </Show>
-              .
             </p>
             <Show when={backlinks()}>
               {(count) => (
@@ -8275,9 +8305,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               >
                 Cancel
               </button>
+              {/* Not before the ideas linking to it are counted, so the
+                  warning above is never missed. */}
               <button
                 type="button"
                 class="primary-button destructive"
+                disabled={backlinksQuery.isPlaceholderData}
                 {...press(confirmDeleteMap)}
               >
                 Delete map
