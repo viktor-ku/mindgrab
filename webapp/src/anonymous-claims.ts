@@ -4,7 +4,9 @@ import {
   ORIGIN,
   projectForest,
   readProject,
+  setNodeMap,
 } from "./project-document";
+import type { ProjectDocument } from "./project-document";
 import { copyMapPreferences } from "./preferences";
 import { accountNamespace, ANONYMOUS_NAMESPACE } from "./project-repository";
 import type {
@@ -155,6 +157,45 @@ export async function flagLateEdits(
   return true;
 }
 
+// The maps an account's copies moved to new ids, because theirs was taken
+// (see rerouteClaim): the id links still name, to the copy's. Only finished
+// copies count, as a pending one may move again.
+export function claimReroutes(
+  entries: readonly CatalogEntry[],
+  ownerId: number,
+) {
+  const moved = new Map<string, string>();
+  for (const { id, claim } of entries)
+    if (
+      claim?.ownerId === ownerId &&
+      claim.phase === "complete" &&
+      claim.targetId !== id
+    )
+      moved.set(id, claim.targetId);
+  return moved;
+}
+
+// Points a copy's map ideas at the new ids of the maps they link to, as one
+// change that syncs like any edit. Whether anything changed; a second run
+// finds nothing to change.
+export function relinkMaps(
+  doc: ProjectDocument,
+  moved: ReadonlyMap<string, string>,
+) {
+  if (!moved.size) return false;
+  const state = readProject(doc);
+  if (state.status !== "ready") return false;
+  const changes = state.view.nodes.flatMap((node) => {
+    const map = node.map && moved.get(node.map);
+    return map ? [{ id: node.id, map }] : [];
+  });
+  if (!changes.length) return false;
+  doc.batch(() => {
+    for (const { id, map } of changes) setNodeMap(doc, id, map);
+  });
+  return true;
+}
+
 const CONFLICT_ATTEMPTS = 5;
 
 // The source marker commits before copying or registration. Targets remain
@@ -175,15 +216,48 @@ export async function claimAnonymousProjects(
   )
     throw new Error("Invalid anonymous project destination.");
   const claimed: string[] = [];
+  // The finished copies' new ids, and `moving`'s, about to finish.
+  const reroutes = async (moving?: { id: string; targetId: string }) => {
+    const moved = claimReroutes(
+      await source.list({ includeClaims: true }),
+      ownerId,
+    );
+    if (moving && moving.targetId !== moving.id)
+      moved.set(moving.id, moving.targetId);
+    return moved;
+  };
+  // A map copied under a new id leaves the links to it in the account's other
+  // copies naming its old one, which leads nowhere or to another map. Every
+  // finished copy the account still has is pointed at the new ids.
+  const relinkCopies = async (moved: ReadonlyMap<string, string>) => {
+    if (!moved.size) return;
+    const kept = new Set((await destination.list()).map((entry) => entry.id));
+    for (const { claim } of await source.list({ includeClaims: true })) {
+      if (claim?.ownerId !== ownerId || claim.phase !== "complete") continue;
+      if (!kept.has(claim.targetId)) continue;
+      signal.throwIfAborted();
+      const target = await destination.open(claim.targetId, {
+        remember: false,
+      });
+      try {
+        if (relinkMaps(target.doc, moved)) await target.flush();
+      } finally {
+        await target.close();
+      }
+    }
+  };
   // Picks up anything typed since the last copy and records what the copy now
   // holds. An edit racing this is flagged stale by the final metadata refresh.
+  // The copy's own links follow the maps copied under new ids.
   const seal = async (
     original: ProjectHandle,
     target: ProjectHandle,
     targetId: string,
   ) => {
+    const moved = await reroutes({ id: original.id, targetId });
     const version = original.doc.version();
     target.doc.merge(original.doc.snapshot(), ORIGIN.import);
+    relinkMaps(target.doc, moved);
     await target.flush();
     await source.completeClaim(original.id, ownerId, targetId, version);
     await original.refreshMetadata();
@@ -288,6 +362,10 @@ export async function claimAnonymousProjects(
           }
           signal.throwIfAborted();
           await destination.releaseClaim(targetId);
+          // The other copies' links follow before this copy is marked
+          // finished, so a run cut short here does it again.
+          if (targetId !== entry.id)
+            await relinkCopies(await reroutes({ id: entry.id, targetId }));
           if (entry.id === open?.id)
             await open.beforeComplete(entry.id, targetId);
           await seal(original, target, targetId);
@@ -336,6 +414,8 @@ export async function claimAnonymousProjects(
       }
     })(),
   ]);
+  // Copies finished side by side may each have missed the other's new id.
+  if (claimed.length) await relinkCopies(await reroutes());
   for (const result of results)
     if (result.status === "rejected") throw result.reason;
   if (failures.length) throw failures[0];

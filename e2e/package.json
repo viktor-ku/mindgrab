@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun --bun test ./editor.browser.ts ./map-ideas.browser.ts ./accounts.browser.ts",
+    "test": "bun --bun test ./editor.browser.ts ./map-ideas.browser.ts ./map-data.browser.ts ./accounts.browser.ts",
     "lint": "bun --bun run biome lint .",
     "format": "bun --bun run biome format --write .",
     "format:check": "bun --bun run biome format .",

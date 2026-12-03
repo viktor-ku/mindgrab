@@ -599,6 +599,13 @@ kbd {
   color: var(--ink-4);
   font-weight: 400;
 }
+/* Shortcut keys are noise on a touch-only device, which has no keyboard to
+   press them with. */
+@media (hover: none) and (pointer: coarse) {
+  .menu-item kbd {
+    display: none;
+  }
+}
 
 /* Notices answer an action, so they slide in from the toolbar they sit above. */
 .notice {
