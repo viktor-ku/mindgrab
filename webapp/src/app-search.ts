@@ -20,14 +20,23 @@ export const appSearchSchema = z.looseObject({
   // malformed id) says so instead of opening the usual map silently. Only
   // ids this browser lists are ever opened.
   map: z
-    .string()
-    .min(1)
-    .max(200)
-    // Ids are lowercase; one typed or pasted in capitals still names it.
-    .transform((text) =>
-      /^[0-9a-f-]{36}$/i.test(text) ? text.toLowerCase() : text,
+    .preprocess(
+      // An address may repeat it (the first counts) or read it as a number.
+      (value) => {
+        const first = Array.isArray(value) ? value[0] : value;
+        return typeof first === "number" ? String(first) : first;
+      },
+      z
+        .string()
+        // Spaces around a pasted id, and any length: still a map asked for.
+        .transform((text) => text.trim().slice(0, 200))
+        // Ids are lowercase; one typed or pasted in capitals still names it.
+        .transform((text) =>
+          /^[0-9a-f-]{36}$/i.test(text) ? text.toLowerCase() : text,
+        )
+        .pipe(z.string().min(1))
+        .optional(),
     )
-    .optional()
     .catch(undefined),
   preferences: z.literal(true).optional().catch(undefined),
   tab: z.enum(PREFERENCE_TABS).optional().catch(undefined),

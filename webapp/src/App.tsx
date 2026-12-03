@@ -3928,25 +3928,32 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const step = mapTrail().at(-1);
     if (!step || openMutation.isPending || addressMutation.isPending) return;
     void (async () => {
-      // Its map was deleted, here or in another tab: there is no way back,
-      // and moving through history would only pile up entries for this map.
-      if (await step.owner.isDeleted(step.from).catch(() => false)) {
-        if (mapTrail().at(-1) !== step) return;
-        setMapTrail([]);
-        showNotice({
-          message: `“${truncate(trailName(step), 40)}” was deleted, so there is no way back to it`,
-        });
-        return;
-      }
+      // Moving through history would only pile up entries for this map.
+      if (await trailGone(step)) return;
       if (mapTrail().at(-1) !== step) return;
       if (entryTrail().at(-1) === step.key && router.history.canGoBack())
         router.history.back();
       else void backAlongTrail("push");
     })();
   }
+  // The map a trail step leads back to was deleted, here or in another tab:
+  // there is no way back along the trail, and it says so.
+  async function trailGone(step: MapTrailStep) {
+    if (!(await step.owner.isDeleted(step.from).catch(() => false)))
+      return false;
+    if (mapTrail().at(-1) === step) {
+      setMapTrail([]);
+      showNotice({
+        message: `“${truncate(trailName(step), 40)}” was deleted, so there is no way back to it`,
+      });
+    }
+    return true;
+  }
   async function backAlongTrail(address: AddressMode) {
     const step = mapTrail().at(-1);
     if (!step || openMutation.isPending) return;
+    if (await trailGone(step)) return;
+    if (mapTrail().at(-1) !== step || openMutation.isPending) return;
     // The step stays until its map is open, so a failed open can be tried
     // again; the trail drops it once the map it led to is left.
     intendAddress(step.from, address);
@@ -4572,9 +4579,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       } else setStorageMessage("Map is still loading.");
     } catch (error) {
       if (!owned(target) || disposed) return;
-      setStorageMessage(
-        error instanceof Error ? error.message : "Could not open this map.",
-      );
+      // A map deleted meanwhile is no storage fault: the notice says so in
+      // the words an address to it gets.
+      if (await target.isDeleted(id).catch(() => false))
+        showNotice({ message: MAP_NOT_HERE });
+      else
+        setStorageMessage(
+          error instanceof Error ? error.message : "Could not open this map.",
+        );
       throw error;
     }
   }
@@ -4697,6 +4709,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           if (showShare()) setShowShare(false);
           if (showImage()) setShowImage(false);
           if (menuOpen()) setMenuOpen(false);
+          // An idea's menu, too: its items would act on the new map.
+          if (contextMenu()) setContextMenu(undefined);
         });
       },
       { defer: true },
