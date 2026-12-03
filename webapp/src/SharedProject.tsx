@@ -17,10 +17,12 @@ import {
   createQuery,
   keepPreviousData,
 } from "@tanstack/solid-query";
+import { type HistoryState, useRouter } from "@tanstack/solid-router";
 import { QUICK_RETRIES, saveRetryDelay } from "./query-client";
 import { Node } from "./App";
 import { track } from "./analytics";
 import {
+  ArrowLeftIcon,
   BrandMark,
   FitMapIcon,
   MinusIcon,
@@ -50,10 +52,11 @@ import { createReplaceableProjectView } from "./project-view";
 import {
   fetchSharedMaps,
   fetchSharedProject,
+  type SharedMap,
   SharedProjectError,
   sharedProjectSocket,
-  shareUrl,
 } from "./shared-project";
+import { readSharedEntry } from "./shared-trail";
 import { type SideTab, SidePanel } from "./SidePanel";
 import { panelEdges, panelInsets } from "./view-insets";
 import { press } from "./press";
@@ -80,6 +83,12 @@ async function sharedMapShape(token: string, signal: AbortSignal) {
 const MAX_DRAWN_MAPS = 24;
 
 export function SharedProject(props: { token: string }) {
+  const router = useRouter();
+  // The shared maps opened on the way here, and how this map looked when it
+  // was left for a linked one. Each link opens its own history entry, so
+  // this view starts afresh for each and reads its entry once.
+  const entry = readSharedEntry(router.history.location.state);
+  const trail = entry.sharedTrail;
   const [doc, setDoc] = createSignal<ProjectDocument>();
   // Revoked links stay revoked for this page; a new link is a new URL.
   const [revoked, setRevoked] = createSignal(false);
@@ -305,7 +314,9 @@ export function SharedProject(props: { token: string }) {
 
   const forest = () => view()?.forest() ?? [];
   const details = createMemo(() => nodeDetails(forest()));
-  const [collapsedIds, setCollapsedIds] = createSignal(new Set<string>());
+  const [collapsedIds, setCollapsedIds] = createSignal(
+    new Set(entry.sharedLook?.collapsed),
+  );
   const visibleForest = createMemo(() =>
     visibleMindMap(forest(), collapsedIds()),
   );
@@ -487,7 +498,8 @@ export function SharedProject(props: { token: string }) {
         next * ((bounds.minY + bounds.maxY) / 2 - origin.y),
     });
   }
-  // Fit once, after every idea on the first load has measured itself.
+  // Fit once, after every idea on the first load has measured itself. A
+  // map come back to shows as it was left instead.
   let fitted = false;
   createEffect(() => {
     if (fitted || status() !== "ready") return;
@@ -495,8 +507,56 @@ export function SharedProject(props: { token: string }) {
     const sizes = nodeSizes();
     if (!ids.length || !ids.every((id) => sizes.has(id))) return;
     fitted = true;
-    untrack(fitMap);
+    const look = entry.sharedLook;
+    if (!look) return untrack(fitMap);
+    untrack(() =>
+      batch(() => {
+        setLeft(look.left);
+        setTop(look.top);
+        setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, look.zoom)));
+        if (look.selected && details().has(look.selected))
+          setSelectedId(look.selected);
+      }),
+    );
   });
+
+  // Opens a linked shared map in a new history entry, after keeping this
+  // map's look in its own entry for the way back.
+  function openShared(map: SharedMap) {
+    if (map.token === props.token) return;
+    const here = router.history.location;
+    router.history.replace(here.href, {
+      sharedTrail: trail,
+      sharedLook: {
+        left: left(),
+        top: top(),
+        zoom: zoom(),
+        selected: selectedId(),
+        collapsed: [...collapsedIds()],
+      },
+    } as HistoryState);
+    // History writes wait for a microtask and the last one wins; the look
+    // has to reach this entry before the next one is pushed.
+    router.history.flush();
+    router.history.push(`/s/${map.token}`, {
+      sharedTrail: [
+        ...trail,
+        { token: props.token, name: name(), index: here.state.__TSR_index },
+      ],
+    } as HistoryState);
+  }
+  // Back to the map this one was opened from. Right after its entry, that is
+  // the browser's Back, so the trail and history agree.
+  function backAlongTrail() {
+    const step = trail.at(-1);
+    if (!step) return;
+    if (router.history.location.state.__TSR_index === step.index + 1)
+      router.history.back();
+    else
+      router.history.push(`/s/${step.token}`, {
+        sharedTrail: trail.slice(0, -1),
+      } as HistoryState);
+  }
 
   function centerOn(id: string) {
     const node = positioned().get(id);
@@ -605,6 +665,12 @@ export function SharedProject(props: { token: string }) {
     makeEventListener(canvas, "wheel", wheel, { passive: false });
   });
 
+  // The trail keeps clear of the open side panel.
+  const trailRight = () => {
+    const edge = panelEdges(canvas.clientWidth, sideOpen()).right;
+    return edge ? edge + 8 : 12;
+  };
+
   const centered = (content: () => unknown) => (
     <div class="absolute top-1/2 left-1/2 flex w-[22rem] max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 text-center">
       {content() as never}
@@ -669,6 +735,12 @@ export function SharedProject(props: { token: string }) {
         if (e.key === "Escape") {
           if (sideTab() === "notes") setSideTab(undefined);
           else select(undefined);
+        }
+        // Opens the selected idea's map, as in the editor, when viewers may.
+        const map = selectedMap();
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && map) {
+          e.preventDefault();
+          openShared(map);
         }
       }}
       class="map-canvas overflow-clip w-screen h-screen text-stone-900 relative touch-none select-none outline-none"
@@ -851,14 +923,15 @@ export function SharedProject(props: { token: string }) {
             </button>
             <Show when={selectedMap()}>
               {(map) => (
-                <a
-                  href={shareUrl(map().token)}
+                <button
+                  type="button"
                   class="map-control inline-flex shrink-0 items-center gap-1.5"
-                  title={`Open ${map().name?.trim() || "this map"}`}
+                  title={`Open ${map().name?.trim() || "this map"} (Ctrl+Enter)`}
+                  {...press(() => openShared(map()))}
                 >
                   <OpenMapIcon class="size-4" />
                   Open map
-                </a>
+                </button>
               )}
             </Show>
           </Show>
@@ -871,6 +944,33 @@ export function SharedProject(props: { token: string }) {
           Make your own map
         </a>
       </div>
+
+      {/* The way back to the map this one was opened from, as in the
+            editor, between the toolbar and the open panel. */}
+      <Show when={status() === "ready" && trail.at(-1)}>
+        {(step) => (
+          <div
+            class="pointer-events-none absolute top-16 z-20 flex flex-col items-center gap-2"
+            style={{ left: "12px", right: `${trailRight()}px` }}
+          >
+            <nav
+              data-toolbar
+              aria-label="Map trail"
+              class="map-toolbar pointer-events-auto flex max-w-full items-center gap-0.5 text-sm cursor-default"
+            >
+              <button
+                type="button"
+                class="map-control flex h-9 min-w-0 items-center gap-1.5"
+                title={`Back to “${step().name}”, where this map was opened from`}
+                {...press(backAlongTrail)}
+              >
+                <ArrowLeftIcon class="size-4 shrink-0" />
+                <span class="max-w-56 truncate">{step().name}</span>
+              </button>
+            </nav>
+          </div>
+        )}
+      </Show>
 
       {/* The side panel, a drawer over the map's right edge, as in the
             editor. */}

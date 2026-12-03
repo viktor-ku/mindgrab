@@ -1,0 +1,488 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
+import { fileURLToPath } from "node:url";
+import type { Browser, BrowserContext, Page } from "playwright";
+import { chromium } from "playwright";
+import type { ViteDevServer } from "vite";
+import { createServer } from "vite";
+import {
+  createChild,
+  createProjectDocument,
+  type ProjectDocument,
+} from "../webapp/src/project-document";
+import type { SharedMap } from "../webapp/src/shared-project";
+import type { Harness } from "./harness";
+
+// Map addresses in headless Chromium: the open map's id lives in the address,
+// `?map=<id>`, and Back and Forward walk the maps opened through map ideas as
+// the trail's own back button does. The harness keeps its address in the hash
+// here, so the browser's history is the app's.
+setDefaultTimeout(30_000);
+const webapp = fileURLToPath(new URL("../webapp", import.meta.url));
+let server: ViteDevServer;
+let browser: Browser;
+let context: BrowserContext;
+let page: Page;
+let errors: Error[];
+
+beforeAll(async () => {
+  server = await createServer({
+    root: webapp,
+    configFile: `${webapp}/vite.config.ts`,
+    cacheDir: "node_modules/.vite-browser-tests",
+    logLevel: "error",
+    server: {
+      port: 5199,
+      strictPort: false,
+      fs: { allow: [fileURLToPath(new URL("..", import.meta.url))] },
+    },
+    optimizeDeps: {
+      entries: [
+        `${import.meta.dir}/harness.html`,
+        `${import.meta.dir}/shared-harness.html`,
+      ],
+    },
+  });
+  await server.listen();
+  browser = await chromium.launch();
+});
+
+afterAll(async () => {
+  await browser?.close();
+  await server?.close();
+});
+
+const harnessUrl = (search = "") => {
+  const base = server.resolvedUrls?.local[0] ?? "http://localhost:5199/";
+  return new URL(`/@fs/${import.meta.dir}/harness.html#/${search}`, base).href;
+};
+
+beforeEach(async () => {
+  context = await browser.newContext({
+    viewport: { width: 1200, height: 800 },
+    reducedMotion: "reduce",
+  });
+  page = await context.newPage();
+  errors = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await page.goto(harnessUrl());
+  await ready();
+});
+
+afterEach(async () => {
+  expect(errors).toEqual([]);
+  await context.close();
+});
+
+// Loads the page afresh at an address. A bare goto that changes only the hash
+// would stay in the page.
+async function load(search: string) {
+  await page.goto("about:blank");
+  await page.goto(harnessUrl(search));
+  await ready();
+}
+
+async function ready() {
+  await page.waitForSelector('[data-storage-ready="true"]');
+  await page.waitForSelector("[data-node-id]");
+}
+
+function call<K extends keyof Harness>(
+  name: K,
+  ...args: Parameters<Harness[K]>
+): Promise<Awaited<ReturnType<Harness[K]>>> {
+  return page.evaluate(
+    ([name, args]) =>
+      (window.harness[name] as (...args: unknown[]) => unknown)(...args),
+    [name, args] as const,
+  ) as never;
+}
+
+const node = (id: string) => page.locator(`[data-node-id="${id}"]`);
+const rootId = async () => (await call("ids"))[0];
+const notice = (text: string | RegExp) =>
+  page.getByRole("status").filter({ hasText: text });
+const toolbarButton = (name: string) =>
+  page.getByRole("button", { name, exact: true });
+const trail = () => page.getByRole("navigation", { name: "Map trail" });
+const picker = () => page.getByRole("dialog", { name: "Choose a map" });
+
+// The map the address names, and where this entry is in the tab's history.
+const addressed = () =>
+  page.evaluate(() =>
+    new URLSearchParams(location.hash.split("?")[1] ?? "").get("map"),
+  );
+const historyIndex = () =>
+  page.evaluate(
+    () => (history.state as { __TSR_index?: number } | null)?.__TSR_index,
+  );
+const addressShows = (id: string) =>
+  page.waitForFunction(
+    (id) =>
+      new URLSearchParams(location.hash.split("?")[1] ?? "").get("map") === id,
+    id,
+  );
+const opened = (id: string) =>
+  page.waitForFunction((id) => window.harness.projectId() === id, id);
+const selectedIs = (id: string) =>
+  page.waitForFunction(
+    (id) =>
+      document
+        .querySelector(`[data-node-id="${id}"]`)
+        ?.getAttribute("data-selected") === "true",
+    id,
+  );
+
+// Counts how often the map canvas leaves the page from now on, as it would
+// if a route suspended.
+const watchCanvas = () =>
+  page.evaluate(() => {
+    const counter = window as unknown as { canvasDetached: number };
+    counter.canvasDetached = 0;
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const removed of record.removedNodes)
+          if (
+            removed instanceof Element &&
+            (removed.matches("[aria-label='Mind map canvas']") ||
+              removed.querySelector("[aria-label='Mind map canvas']"))
+          )
+            counter.canvasDetached++;
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+const canvasDetached = () =>
+  page.evaluate(
+    () => (window as unknown as { canvasDetached: number }).canvasDetached,
+  );
+
+async function addChild(parent: string, text: string) {
+  const id = await call("addChild", parent, text);
+  if (!id) throw new Error("Child was not created.");
+  await node(id).waitFor();
+  return id;
+}
+async function projectMenu(item: string) {
+  await page.getByRole("button", { name: "Project menu" }).click();
+  await page.getByRole("menuitem", { name: item }).first().click();
+}
+async function rename(name: string) {
+  const input = page.getByRole("textbox", { name: "Project name" });
+  await input.fill(name);
+  await input.press("Enter");
+}
+async function newMap(name: string) {
+  const previous = await call("projectId");
+  await projectMenu("New map");
+  await page.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    previous,
+  );
+  await ready();
+  await rename(name);
+  return { id: await call("projectId"), root: await rootId() };
+}
+async function openMap(id: string) {
+  await projectMenu("Open map");
+  await page.locator("#saved-projects").waitFor();
+  await page
+    .getByRole("menuitem", { name: new RegExp(` · ${id.slice(0, 8)}$`) })
+    .click();
+  await opened(id);
+  await ready();
+}
+// A map "Recipes" with three ideas, then a map "Home" whose idea "Cooking"
+// stands for it.
+async function twoMaps() {
+  await rename("Recipes");
+  const recipes = await call("projectId");
+  const recipesRoot = await rootId();
+  for (const text of ["Soups", "Breads", "Desserts"])
+    await addChild(recipesRoot, text);
+  const home = await newMap("Home");
+  const idea = await addChild(home.root, "Cooking");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await page
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Recipes");
+  await picker()
+    .getByRole("option", { name: /^Recipes/ })
+    .click();
+  await picker().waitFor({ state: "hidden" });
+  await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
+  await addressShows(home.id);
+  return { recipes, home: home.id, idea };
+}
+
+test("the address names the open map, and opening one from it opens that map", async () => {
+  const first = await call("projectId");
+  await addressShows(first);
+  await rename("Recipes");
+  const home = await newMap("Home");
+  // New map is a step of its own: Back returns to the map before it.
+  await addressShows(home.id);
+  await page.goBack();
+  await opened(first);
+  await ready();
+  expect(await addressed()).toBe(first);
+  await page.goForward();
+  await opened(home.id);
+  await ready();
+  // The latest map is "Home"; the address opens "Recipes" all the same.
+  await load(`?map=${first}`);
+  await opened(first);
+  expect(await addressed()).toBe(first);
+  expect(await notice(/isn't here/).count()).toBe(0);
+  // Other search parameters still work beside it.
+  await load(`?map=${home.id}&preferences=true&tab=colors`);
+  await opened(home.id);
+  await page.getByRole("dialog", { name: "Preferences" }).waitFor();
+  expect(await addressed()).toBe(home.id);
+});
+
+test("an address naming a map this browser doesn't have opens the usual map and says so", async () => {
+  await rename("Recipes");
+  const usual = await call("projectId");
+  await addressShows(usual);
+  const gone = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b";
+  await load(`?map=${gone}`);
+  await opened(usual);
+  await notice(
+    "That map isn't here. It was deleted or is out of reach.",
+  ).waitFor();
+  // The address then names the map that is open.
+  await addressShows(usual);
+  // Something that isn't a map id is dropped from the address unread.
+  await load("?map=nonsense");
+  await opened(usual);
+  await addressShows(usual);
+  expect(await notice(/isn't here/).count()).toBe(0);
+  // An address edited in place says the same, and keeps the open map.
+  await page.goto(harnessUrl(`?map=${gone}`));
+  await notice(
+    "That map isn't here. It was deleted or is out of reach.",
+  ).waitFor();
+  await addressShows(usual);
+  expect(await call("projectId")).toBe(usual);
+});
+
+test("Back after opening a map idea returns as the trail does, and Forward opens it again", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const start = await historyIndex();
+  await watchCanvas();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await addressShows(recipes);
+  expect(await historyIndex()).toBe((start ?? 0) + 1);
+  expect(await trail().textContent()).toContain("Home");
+
+  await page.goBack();
+  await opened(home);
+  await ready();
+  expect(await addressed()).toBe(home);
+  await selectedIs(idea);
+  expect(await trail().count()).toBe(0);
+  // The map stayed in the page throughout: no route suspended it.
+  expect(await canvasDetached()).toBe(0);
+
+  // Forward takes the step again, trail and all.
+  await page.goForward();
+  await opened(recipes);
+  await ready();
+  expect(await trail().textContent()).toContain("Home");
+  await page.goBack();
+  await opened(home);
+  await selectedIs(idea);
+
+  // The toolbar's Open and the peek's Open add an entry too.
+  await node(idea).click();
+  await toolbarButton("Open map").click();
+  await opened(recipes);
+  await addressShows(recipes);
+  await page.goBack();
+  await opened(home);
+  await selectedIs(idea);
+  await node(idea).click();
+  await page.keyboard.press("Alt+p");
+  await page
+    .locator(".map-peek")
+    .getByRole("button", { name: /^Open/ })
+    .click();
+  await opened(recipes);
+  await addressShows(recipes);
+  await page.goBack();
+  await opened(home);
+  await selectedIs(idea);
+});
+
+test("the trail's back button moves history back with it", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const start = await historyIndex();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await trail().getByRole("button").click();
+  await opened(home);
+  await ready();
+  await selectedIs(idea);
+  // The same entry as before the map idea was opened, not a new one.
+  await addressShows(home);
+  expect(await historyIndex()).toBe(start);
+  // So Forward goes to the map again, with its way back.
+  await page.goForward();
+  await opened(recipes);
+  await ready();
+  expect(await trail().textContent()).toContain("Home");
+  await trail().getByRole("button").click();
+  await opened(home);
+  expect(await historyIndex()).toBe(start);
+
+  // A map opened another way leaves the trail, and Back still finds it.
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await openMap(home);
+  expect(await trail().count()).toBe(0);
+  await addressShows(home);
+  await page.goBack();
+  await opened(recipes);
+  await ready();
+  expect(await trail().textContent()).toContain("Home");
+  await trail().getByRole("button").click();
+  await opened(home);
+  await selectedIs(idea);
+  await addressShows(home);
+});
+
+// Two shared maps: "Home", whose idea "Cooking" stands for "Recipes", which
+// viewers may open too, and whose idea "Secret" stands for a private map.
+function sharedMaps() {
+  const recipesId = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
+  const homeId = "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b";
+  const privateId = "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c";
+  const recipes = createProjectDocument(recipesId, "Recipes", {
+    text: "Recipes",
+  });
+  const recipesRoot = recipes.view().nodes[0].id;
+  createChild(recipes, recipesRoot, { text: "Soups" });
+  const home = createProjectDocument(homeId, "Home", { text: "Home" });
+  const homeRoot = home.view().nodes[0].id;
+  createChild(home, homeRoot, { text: "Cooking", map: recipesId });
+  createChild(home, homeRoot, { text: "Secret", map: privateId });
+  const byToken = new Map<string, { doc: ProjectDocument; maps: SharedMap[] }>([
+    [
+      "home-link",
+      {
+        doc: home,
+        maps: [
+          { projectId: recipesId, name: "Recipes", token: "recipes-link" },
+        ],
+      },
+    ],
+    ["recipes-link", { doc: recipes, maps: [] }],
+  ]);
+  return page.route(/\/api\/getShared(Project|Maps)\.php$/, (route) => {
+    const request = route.request();
+    const { token } = request.postDataJSON() as { token: string };
+    const shared = byToken.get(token);
+    if (!shared) return route.fulfill({ status: 404, json: {} });
+    if (request.url().endsWith("getSharedMaps.php"))
+      return route.fulfill({ json: { maps: shared.maps } });
+    return route.fulfill({
+      json: {
+        projectId: shared.doc.id,
+        name: shared.doc.view().name,
+        revision: "1",
+        encoding: "loro-snapshot",
+        data: Buffer.from(shared.doc.snapshot()).toString("base64"),
+      },
+    });
+  });
+}
+const sharedUrl = (token: string) => {
+  const base = server.resolvedUrls?.local[0] ?? "http://localhost:5199/";
+  return new URL(
+    `/@fs/${import.meta.dir}/shared-harness.html#/s/${token}`,
+    base,
+  ).href;
+};
+const idea = (text: string) =>
+  page.locator("[data-node-id]").filter({ hasText: text });
+const sharedAt = (token: string) =>
+  page.waitForFunction((token) => location.hash === `#/s/${token}`, token);
+const mapLayer = () =>
+  page
+    .locator(".map-layer")
+    .evaluate((layer: HTMLElement) => layer.style.transform);
+
+test("a shared map opens a linked one with Ctrl+Enter, and its trail and Back lead back as it was", async () => {
+  await sharedMaps();
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  const start = await historyIndex();
+  // A private map's idea opens nothing.
+  await idea("Secret").click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => location.hash)).toBe("#/s/home-link");
+  await idea("Cooking").click();
+  // Pan away from the fitted view, to find it so again.
+  await page.mouse.move(600, 500);
+  await page.mouse.wheel(40, 60);
+  await page.waitForFunction(() => true);
+  const look = await mapLayer();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await sharedAt("recipes-link");
+  await idea("Soups").waitFor();
+  expect(await historyIndex()).toBe((start ?? 0) + 1);
+  expect(await trail().textContent()).toContain("Home");
+
+  // Back finds "Home" as it was left, with the idea selected.
+  await page.goBack();
+  await sharedAt("home-link");
+  await page.waitForSelector('[data-node-id][data-selected="true"]');
+  expect(
+    await page.locator('[data-node-id][data-selected="true"]').textContent(),
+  ).toContain("Cooking");
+  await page.waitForFunction(
+    (look) =>
+      (document.querySelector(".map-layer") as HTMLElement | null)?.style
+        .transform === look,
+    look,
+  );
+  expect(await trail().count()).toBe(0);
+
+  // Forward, then the trail's button: the same entry as Back reaches.
+  await page.goForward();
+  await sharedAt("recipes-link");
+  await idea("Soups").waitFor();
+  await trail().getByRole("button").click();
+  await sharedAt("home-link");
+  expect(await historyIndex()).toBe(start);
+  await page.waitForSelector('[data-node-id][data-selected="true"]');
+
+  // The toolbar's Open map, then a reload: the trail stays with the entry.
+  await toolbarButton("Open map").click();
+  await sharedAt("recipes-link");
+  await page.reload();
+  await idea("Soups").waitFor();
+  expect(await trail().textContent()).toContain("Home");
+  await trail().getByRole("button").click();
+  await sharedAt("home-link");
+  await idea("Cooking").waitFor();
+  expect(await historyIndex()).toBe(start);
+});

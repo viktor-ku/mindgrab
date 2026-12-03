@@ -12,7 +12,11 @@ import {
   createQuery,
   useQueryClient,
 } from "@tanstack/solid-query";
-import { getRouteApi, useRouter } from "@tanstack/solid-router";
+import {
+  getRouteApi,
+  type HistoryState,
+  useRouter,
+} from "@tanstack/solid-router";
 import type { PreferenceTab } from "./app-search";
 import { catalogKey, QUICK_RETRIES, saveRetryDelay } from "./query-client";
 import {
@@ -607,10 +611,15 @@ interface ContextMenuState {
   keyboard?: boolean;
 }
 
-// The editor is the "/" route; its search carries what is open over the map.
+// The editor is the "/" route; its search carries the open map, `?map=<id>`,
+// and what is open over it.
 const editorRoute = getRouteApi("/");
 
+const MAP_NOT_HERE = "That map isn't here. It was deleted or is out of reach.";
+
 export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
+  // The map the address named when the page loaded; the first open takes it.
+  let requestedMap = untrack(editorRoute.useSearch()).map;
   const deployment = backendDeployment();
   const queryClient = useQueryClient();
   const auth = new AuthSession(deployment, queryClient);
@@ -1086,7 +1095,42 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     return true;
   }
 
+  // Which of this tab's repositories keeps the map `id`: the workspace, or
+  // the anonymous one beside an account. Undefined when neither lists it, as
+  // for a map deleted since or one kept by another account.
+  async function ownerOf(id: string, target = repository) {
+    const lists = async (owner: ProjectRepository) =>
+      (await owner.list().catch(() => [])).some((entry) => entry.id === id);
+    if (await lists(target)) return target;
+    const source = anonymousRepo();
+    if (source && source !== target && (await lists(source))) return source;
+  }
+
+  // The first map opens from the address when it names one this browser
+  // keeps; otherwise the usual map opens and a notice says why.
   async function openLatestOrCreate(target = repository) {
+    const requested = requestedMap;
+    if (requested) {
+      const owner = await ownerOf(requested, target);
+      if (target !== repository || disposed) return;
+      requestedMap = undefined;
+      const handle = await owner?.open(requested).catch(() => undefined);
+      if (handle && owner) {
+        if (!owned(owner) || disposed) {
+          await handle.close();
+          return;
+        }
+        if (owner !== target) setLookupArmed(true);
+        await arrive(handle, owner);
+        return;
+      }
+    }
+    await openUsualMap(target);
+    if (requested && target === repository && !disposed)
+      showNotice({ message: MAP_NOT_HERE });
+  }
+
+  async function openUsualMap(target: ProjectRepository) {
     const latest = await target.latestProject();
     if (target !== repository || disposed) return;
     const local = (await target.list()).sort(newestFirst);
@@ -3522,7 +3566,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           ? "This idea stands for the map that's open."
           : kind === "loading"
             ? "Still reading that map. Try again in a moment."
-            : "That map isn't here. It was deleted or is out of reach.",
+            : MAP_NOT_HERE,
     });
     return false;
   };
@@ -3530,6 +3574,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // The maps opened through map ideas, so each can lead back to where it was
   // opened from. A step stays while its map is the one open.
   interface MapTrailStep {
+    // Names the step in history entries (see the address below).
+    key: string;
     from: string;
     name: string;
     idea: string;
@@ -3547,6 +3593,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     focusReturnAnchor?: LayoutAnchor;
   }
   const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
+  // Every step this tab has taken, for the history entries that name them.
+  const trailSteps = new Map<string, MapTrailStep>();
   createEffect(
     on(
       () => doc().id,
@@ -3559,18 +3607,150 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       { defer: true },
     ),
   );
-  async function openLinkedMap(idea = selectedId()) {
-    const map = idea && view().map(idea);
-    if (!idea || !map || openMutation.isPending || !visitable(map)) return;
+
+  // The open map's address, `?map=<id>`. A map the user opens gets a new
+  // history entry; one that comes on screen by itself (the first map, a copy
+  // made at sign-in, another account's map) takes the current entry's place.
+  // Each entry also names the trail steps that led to its map, so Back and
+  // Forward retrace the trail as its own back button does.
+  type AddressMode = "push" | "replace" | "none";
+  // How the next commit of map `id` changes the address: "none" when the
+  // address already moved there, as on Back.
+  let addressIntent: { id: string; mode: AddressMode } | undefined;
+  function intendAddress(id: string, mode: AddressMode) {
+    addressIntent = { id, mode };
+  }
+  function dropIntent(id: string) {
+    if (addressIntent?.id === id) addressIntent = undefined;
+  }
+  // The history state that names the trail to the open map.
+  const trailState = () =>
+    ({ mapTrail: mapTrail().map((step) => step.key) }) as HistoryState;
+  // The trail the current history entry names.
+  const entryTrail = (): string[] => {
+    const keys = (router.history.location.state as { mapTrail?: unknown })
+      .mapTrail;
+    return Array.isArray(keys)
+      ? keys.filter((key): key is string => typeof key === "string")
+      : [];
+  };
+  // The map on screen once it is stored; a placeholder has no address yet.
+  const shownMap = createMemo(() => {
+    const id = doc().id;
+    return activeHandle?.id === id ? id : undefined;
+  });
+  const addressedMap = createMemo(() => search().map);
+  createEffect(
+    on(
+      shownMap,
+      (id) => {
+        if (!id) return;
+        const intent = addressIntent?.id === id ? addressIntent : undefined;
+        if (intent) addressIntent = undefined;
+        if (intent?.mode === "none" || search().map === id) return;
+        void navigate({
+          search: (prev) => ({ ...prev, map: id }),
+          replace: intent?.mode !== "push",
+          state: trailState(),
+        });
+      },
+      { defer: true },
+    ),
+  );
+  // The address moved without the map, as on Back, Forward or an edited
+  // address: the map follows it.
+  const addressMutation = createMutation(() => ({
+    mutationKey: ["project", "address"],
+    scope: { id: "address" },
+    mutationFn: performFollowAddress,
+  }));
+  createEffect(
+    on(
+      addressedMap,
+      (map) => {
+        if (map && map !== doc().id && activeHandle)
+          addressMutation.mutate(map);
+      },
+      { defer: true },
+    ),
+  );
+  async function performFollowAddress(map: string) {
+    const wanted = () =>
+      !disposed && untrack(addressedMap) === map && doc().id !== map;
+    await until(() => !openMutation.isPending);
+    if (!wanted()) return;
     finishWriting();
     setPeek(undefined);
-    const owner = activeOwner();
+    const keys = entryTrail();
+    if (mapTrail().at(-1)?.from === map) await backAlongTrail("none");
+    else {
+      // Forward along a step this tab took: it is taken again from here.
+      const ahead = trailSteps.get(keys.at(-1) ?? "");
+      const step =
+        ahead?.to === map &&
+        ahead.from === doc().id &&
+        view().map(ahead.idea) === map
+          ? takeStep(ahead.idea, map, ahead.key)
+          : undefined;
+      const owner = step?.owner ?? (await ownerOf(map));
+      if (!wanted()) return;
+      if (!owner) {
+        showNotice({ message: MAP_NOT_HERE });
+        return showOpenMap();
+      }
+      if (step) setMapTrail((trail) => [...trail, step]);
+      intendAddress(map, "none");
+      try {
+        await openMutation.mutateAsync({ id: map, owner });
+      } catch {
+        if (step)
+          setMapTrail((trail) => trail.filter((other) => other !== step));
+      } finally {
+        dropIntent(map);
+      }
+    }
+    if (doc().id !== map) {
+      // Turned away, as for an edited placeholder: the address shows what is
+      // open, unless it has moved on again.
+      if (untrack(addressedMap) === map) showOpenMap();
+      return;
+    }
+    // The entry's own trail, while this tab still knows each of its steps.
+    const steps = keys.flatMap((key) => trailSteps.get(key) ?? []);
+    const joined = steps.every(
+      (step, index) => !index || step.from === steps[index - 1].to,
+    );
+    if (
+      steps.length === keys.length &&
+      joined &&
+      (steps.at(-1)?.to ?? map) === map
+    )
+      setMapTrail(steps);
+  }
+  // Puts the open map back in the address, in place of the entry there.
+  function showOpenMap() {
+    const id = shownMap();
+    if (id)
+      void navigate({
+        search: (prev) => ({ ...prev, map: id }),
+        replace: true,
+        state: trailState(),
+      });
+  }
+
+  // A step from the open map through its map idea `idea`, as the map is now.
+  function takeStep(
+    idea: string,
+    map: string,
+    key: string = crypto.randomUUID(),
+  ) {
     const step: MapTrailStep = {
+      key,
       from: doc().id,
       name: view().name(),
       idea,
       to: map,
-      owner,
+      owner: activeOwner(),
       toName: mapName(map),
       view: snapshotView(),
       focus: focusId(),
@@ -3578,23 +3758,47 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       anchor: layoutAnchor(),
       focusReturnAnchor,
     };
+    trailSteps.set(key, step);
+    return step;
+  }
+  async function openLinkedMap(idea = selectedId()) {
+    const map = idea && view().map(idea);
+    if (!idea || !map || openMutation.isPending || !visitable(map)) return;
+    finishWriting();
+    setPeek(undefined);
+    const step = takeStep(idea, map);
     setMapTrail((trail) => [...trail, step]);
+    intendAddress(map, "push");
     try {
-      await openMutation.mutateAsync({ id: map, owner });
+      await openMutation.mutateAsync({ id: map, owner: step.owner });
       track("map_idea_opened");
     } catch {
       setMapTrail((trail) => trail.filter((other) => other !== step));
+    } finally {
+      dropIntent(map);
     }
   }
-  async function backAlongTrail() {
+  // The trail's back button. When the entry before this one is where the
+  // step began, it is Back itself, so the trail and history never disagree.
+  function trailBack() {
+    const step = mapTrail().at(-1);
+    if (!step || openMutation.isPending || addressMutation.isPending) return;
+    if (entryTrail().at(-1) === step.key && router.history.canGoBack())
+      router.history.back();
+    else void backAlongTrail("push");
+  }
+  async function backAlongTrail(address: AddressMode) {
     const step = mapTrail().at(-1);
     if (!step || openMutation.isPending) return;
     // The step stays until its map is open, so a failed open can be tried
     // again; the trail drops it once the map it led to is left.
+    intendAddress(step.from, address);
     try {
       await openMutation.mutateAsync({ id: step.from, owner: step.owner });
     } catch {
       return;
+    } finally {
+      dropIntent(step.from);
     }
     if (doc().id !== step.from) return;
     // Branch focus first, then the view inside it as it was left.
@@ -4204,16 +4408,22 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Puts a map the user just made on screen. A placeholder edited while it
   // was made is adopted at that commit, and the new map opens with a second
   // one. Returns whether the new map is on screen.
+  // The user made it, so it gets a history entry of its own.
   async function activateCreated(
     handle: ProjectHandle,
     owner: ProjectRepository,
   ) {
-    const committed = await activate(handle, owner);
-    if (!committed || activeHandle === handle) return committed;
-    if (!owned(owner) || disposed) return false;
-    const again = await owner.open(handle.id);
-    await activate(again, owner);
-    return activeHandle === again;
+    intendAddress(handle.id, "push");
+    try {
+      const committed = await activate(handle, owner);
+      if (!committed || activeHandle === handle) return committed;
+      if (!owned(owner) || disposed) return false;
+      const again = await owner.open(handle.id);
+      await activate(again, owner);
+      return activeHandle === again;
+    } finally {
+      dropIntent(handle.id);
+    }
   }
 
   async function performCreateNewProject() {
@@ -4393,7 +4603,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   function load(id: string) {
     const source = anonymousRepo();
     const anonymous = source && !catalog.data?.some((map) => map.id === id);
-    openMutation.mutate({ id, owner: anonymous ? source : repository });
+    intendAddress(id, "push");
+    openMutation.mutate(
+      { id, owner: anonymous ? source : repository },
+      { onSettled: () => dropIntent(id) },
+    );
   }
 
   async function performExportCurrentProject() {
@@ -6589,7 +6803,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 class="map-control flex h-9 min-w-0 items-center gap-1.5"
                 title={`Back to “${trailName(step())}”, where this map was opened from`}
                 disabled={openMutation.isPending}
-                {...press(() => void backAlongTrail())}
+                {...press(trailBack)}
               >
                 <ArrowLeftIcon class="size-4 shrink-0" />
                 <span class="max-w-56 truncate">{trailName(step())}</span>
