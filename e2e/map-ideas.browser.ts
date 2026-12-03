@@ -438,6 +438,49 @@ test("the highlighted map deleted in another tab leaves no row for a waiting Ent
     .waitFor();
 });
 
+test("an Enter meant for the picker makes no idea after another tab deletes its map", async () => {
+  await rename("Other");
+  const zeta = await newMap("Zeta");
+  const idea = await addChild(zeta.root, "Link me");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await filter().fill("Oth");
+  const first = page;
+  const second = await context.newPage();
+  page = second;
+  try {
+    await page.goto(first.url());
+    await ready();
+    await openMap(zeta.id);
+    await projectMenu("Delete map…");
+    await page
+      .getByRole("dialog", { name: /Delete/ })
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await page.waitForFunction(
+      (id) => window.harness.projectId() !== id,
+      zeta.id,
+    );
+  } finally {
+    page = first;
+  }
+  await second.close();
+  await page.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    zeta.id,
+  );
+  const before = (await call("content")).nodes.length;
+  // A beat later, as a person still finishing what they were typing.
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("x");
+  await page.waitForTimeout(200);
+  const after = (await call("content")).nodes;
+  expect(after.length).toBe(before);
+  expect(after.some((entry) => entry.text === "x")).toBe(false);
+});
+
 test("Enter in the picker before the maps are read takes the map of that name once they are", async () => {
   const { recipes, homeRoot } = await twoMaps();
   const idea = await addChild(homeRoot, "Recipes");

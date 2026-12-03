@@ -4389,6 +4389,22 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   let enterDown = false;
   let pickerKeyHeld = false;
   let pickerClosedAt = Number.NEGATIVE_INFINITY;
+  // When the map was taken from under the keys by something the user didn't
+  // do here (another tab or device deleting it, Back with the picker open):
+  // an Enter meant for what was there makes no idea in what replaced it.
+  let takenAt = Number.NEGATIVE_INFINITY;
+  let takingMap = false;
+  createEffect(
+    on(
+      () => doc().id,
+      () => {
+        if (!takingMap && !untrack(linking)) return;
+        takingMap = false;
+        takenAt = performance.now();
+      },
+      { defer: true },
+    ),
+  );
   function finishLinking() {
     const idea = linking();
     // The picker reports its close a moment after it closed. By then the
@@ -4405,7 +4421,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // The picker belongs to its idea and to the map it was opened over.
   createEffect(() => {
     const idea = linking();
-    if (idea && !details().has(idea)) untrack(finishLinking);
+    if (idea && !details().has(idea)) {
+      takenAt = performance.now();
+      untrack(finishLinking);
+    }
   });
   createEffect(
     on(
@@ -4413,9 +4432,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       () => {
         if (!untrack(linking)) return;
         untrack(finishLinking);
-        // Keys typed for the picker as it went (Enter above all) are not
-        // taken by the map that replaced it.
-        pickerClosedAt = performance.now();
         // The dialog hands focus back as it goes, to a control the map
         // switch may have taken away: the map keeps the keys then.
         requestAnimationFrame(() => {
@@ -5013,6 +5029,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     elsewhere?: "tab" | "device";
     kept?: string;
   }) {
+    // Taken from elsewhere, the map that replaces it holds no Enter typed
+    // for this one. A kept copy goes on with the editing instead.
+    if (elsewhere && !kept) takingMap = true;
     // A kept copy takes over the editing as it is, idea text or map name
     // half typed: nothing is closed, so no key lands in the deleted map.
     if (!kept) {
@@ -5121,6 +5140,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         error instanceof Error ? error.message : `Could not delete “${label}”.`,
       );
       throw error;
+    } finally {
+      // Only the switch this delete made counts as taken.
+      takingMap = false;
     }
     showNotice({
       message:
@@ -6156,7 +6178,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (
         e.key === "Enter" &&
         (e.repeat || !(e.ctrlKey || e.metaKey)) &&
-        (pickerKeyHeld || performance.now() - pickerClosedAt < 400)
+        (pickerKeyHeld ||
+          performance.now() - pickerClosedAt < 400 ||
+          performance.now() - takenAt < 1500)
       ) {
         e.preventDefault();
         return;
@@ -6775,6 +6799,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         aria-expanded={showLoad()}
         aria-controls="saved-projects"
         {...press(() => (showLoad() ? setShowLoad(false) : void openLoad()))}
+        // Right opens the list of maps and Left closes it, as for a submenu.
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight" && !showLoad()) {
+            e.preventDefault();
+            void openLoad();
+          } else if (e.key === "ArrowLeft" && showLoad()) {
+            e.preventDefault();
+            setShowLoad(false);
+          }
+        }}
       >
         Open map
         <ChevronRightIcon
