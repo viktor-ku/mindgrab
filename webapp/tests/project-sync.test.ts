@@ -204,6 +204,7 @@ function repository(id: string) {
       deleted.delete(map);
     },
     isRegistered: async () => registered,
+    createdAt: async () => "2026-01-01T00:00:00.000Z",
     cloudAttempted: async () => attempted,
     markCloudAttempted: async () => {
       attempted = true;

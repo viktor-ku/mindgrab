@@ -68,7 +68,16 @@ fn text<'de, D: serde::Deserializer<'de>>(
 struct Create {
     project_id: Uuid,
     schema_version: i32,
+    // Only an ID the account has not used for a map it deleted. A deleted
+    // map's other devices may still hold its history and would merge it into
+    // a new map under its ID, such as one restored from a backup; turning a
+    // map's cloud saving back on brings back the same map, so it omits this.
+    fresh: Option<bool>,
+    // When the map was made, in milliseconds since 1970, if before now.
+    created_at: Option<i64>,
 }
+// A listed map: its ID, name, last change, revision and when it was made.
+type ListedRow = (Uuid, Option<String>, String, i64, Option<String>);
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Page {
@@ -320,6 +329,9 @@ pub async fn rpc(
                     return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                 }
                 Some((_, false, name)) => name,
+                Some((_, true, _)) if args.fresh == Some(true) => {
+                    return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
+                }
                 // Its ID is the account's already, so only the map counts.
                 Some((_, true, name)) => {
                     if usage.projects >= quota.projects {
@@ -341,7 +353,7 @@ pub async fn rpc(
                     }
                     // The account is locked, so a row that appeared meanwhile
                     // was added by another account.
-                    let added = sqlx::query("INSERT INTO mindgrab_loro.projects(id,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(args.project_id).bind(user.id).execute(&mut *tx).await?.rows_affected();
+                    let added = sqlx::query("INSERT INTO mindgrab_loro.projects(id,owner_id,created_at) VALUES($1,$2,LEAST(COALESCE(to_timestamp($3::double precision/1000),now()),now())) ON CONFLICT DO NOTHING").bind(args.project_id).bind(user.id).bind(args.created_at.filter(|ms| *ms >= 0)).execute(&mut *tx).await?.rows_affected();
                     if added == 0 {
                         return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                     }
@@ -368,13 +380,13 @@ pub async fn rpc(
             if !(1..=100).contains(&limit) || (recent && args.cursor.is_some()) {
                 return Err(ApiError::invalid());
             }
-            let rows: Vec<(Uuid,Option<String>,String,i64)> = sqlx::query_as("SELECT id,name,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),revision FROM mindgrab_loro.projects WHERE owner_id=$1 AND NOT deleted AND snapshot IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY CASE WHEN $4 THEN updated_at END DESC, id LIMIT $3").bind(user.id).bind(args.cursor).bind(limit+1).bind(recent).fetch_all(&app.pool).await?;
+            let rows: Vec<ListedRow> = sqlx::query_as("SELECT id,name,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),revision,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM mindgrab_loro.projects WHERE owner_id=$1 AND NOT deleted AND snapshot IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY CASE WHEN $4 THEN updated_at END DESC, id LIMIT $3").bind(user.id).bind(args.cursor).bind(limit+1).bind(recent).fetch_all(&app.pool).await?;
             let cursor = if rows.len() > limit as usize && !recent {
                 rows.get(limit as usize - 1).map(|row| row.0)
             } else {
                 None
             };
-            Ok(Json(json!({"projects":rows.into_iter().take(limit as usize).map(|(id,name,updated_at,revision)|{let mut project=record(id,name);project["updatedAt"]=json!(updated_at);project["revision"]=json!(revision.to_string());project}).collect::<Vec<_>>(),"nextCursor":cursor})).into_response())
+            Ok(Json(json!({"projects":rows.into_iter().take(limit as usize).map(|(id,name,updated_at,revision,created_at)|{let mut project=record(id,name);project["updatedAt"]=json!(updated_at);project["revision"]=json!(revision.to_string());if let Some(created_at)=created_at{project["createdAt"]=json!(created_at);}project}).collect::<Vec<_>>(),"nextCursor":cursor})).into_response())
         }
         "getProjectSnapshot" => {
             let args: Changes = parse(&headers, &body)?;

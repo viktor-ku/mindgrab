@@ -207,7 +207,15 @@ export async function claimAnonymousProjects(
   ownerId: number,
   signal: AbortSignal,
   api = new LoroApi(undefined, undefined, ownerId),
-  { open }: { open?: OpenClaim } = {},
+  {
+    open,
+    onHeld,
+  }: {
+    open?: OpenClaim;
+    // A map the account has already, from another device, was copied under
+    // a new id: its name, to say why the account now has two.
+    onHeld?: (name: string) => void;
+  } = {},
 ) {
   if (
     source.scope.namespace !== ANONYMOUS_NAMESPACE ||
@@ -310,6 +318,8 @@ export async function claimAnonymousProjects(
       if (!marker || marker.ownerId !== ownerId) return;
     }
     const original = await source.open(entry.id, { remember: false });
+    // Whether its id gave way to one of the account's maps.
+    let held = false;
     try {
       await original.flush();
       signal.throwIfAborted();
@@ -323,9 +333,16 @@ export async function claimAnonymousProjects(
         );
         signal.throwIfAborted();
         // A copy this claim made already, cut short, is taken up again.
+        const inAccount = !ours && (await cloudHas(targetId));
+        held ||= inAccount;
         if (
-          (!ours && (await cloudHas(targetId))) ||
-          !(await destination.reserveClaim(targetId, entry.name, claimSource))
+          inAccount ||
+          !(await destination.reserveClaim(
+            targetId,
+            entry.name,
+            claimSource,
+            entry.createdAt,
+          ))
         ) {
           marker = await source.rerouteClaim(entry.id, ownerId, targetId);
           if (!marker || marker.ownerId !== ownerId) return;
@@ -360,7 +377,10 @@ export async function claimAnonymousProjects(
           if (original.saving.cloud && target.saving.cloud) {
             try {
               await destination.markCloudAttempted(targetId);
-              await api.register(targetId, signal);
+              await api.register(targetId, signal, {
+                fresh: true,
+                createdAt: entry.createdAt,
+              });
             } catch (error) {
               signal.throwIfAborted();
               if (
@@ -386,6 +406,7 @@ export async function claimAnonymousProjects(
             await open.beforeComplete(entry.id, targetId);
           await seal(original, target, targetId);
           claimed.push(targetId);
+          if (held && targetId !== entry.id) onHeld?.(entry.name);
           return;
         } finally {
           await target.close();

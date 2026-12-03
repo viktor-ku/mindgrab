@@ -214,11 +214,12 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
     let alice = f.credential("alice").await;
     let bob = f.credential("bob").await;
     let id = Uuid::new_v4();
+    // Made offline on New Year's Day, registered now.
     assert_eq!(
         f.rpc(
             "createProject",
             &alice,
-            json!({"projectId":id,"schemaVersion":1})
+            json!({"projectId":id,"schemaVersion":1,"createdAt":1767225600000_i64})
         )
         .await
         .status(),
@@ -311,6 +312,7 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
         .await
         .unwrap();
     assert_eq!(list["projects"][0]["name"], "Planning");
+    assert_eq!(list["projects"][0]["createdAt"], "2026-01-01T00:00:00.000Z");
     let updated_at = list["projects"][0]["updatedAt"].as_str().unwrap();
     assert!(
         updated_at.ends_with('Z') && updated_at.len() == 27,
@@ -376,6 +378,21 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
         .await
         .unwrap();
     assert!(list["projects"].as_array().unwrap().is_empty());
+    // A new map, such as one restored from a backup, does not take the
+    // deleted map's ID: devices that missed the delete would merge into it.
+    let refused = f
+        .rpc(
+            "createProject",
+            &alice,
+            json!({"projectId":id,"schemaVersion":1,"fresh":true}),
+        )
+        .await;
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_id_conflict"}})
+    );
+    // The same map, its cloud saving turned back on, does.
     assert_eq!(
         f.rpc(
             "createProject",
@@ -387,6 +404,17 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
         200
     );
     assert_eq!(upload(&f, &alice, id, &committed).await.status(), 200);
+    // A fresh registration of a map the account has is the map's own.
+    assert_eq!(
+        f.rpc(
+            "createProject",
+            &alice,
+            json!({"projectId":id,"schemaVersion":1,"fresh":true})
+        )
+        .await
+        .status(),
+        200
+    );
     f.close().await;
 }
 

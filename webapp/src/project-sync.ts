@@ -125,6 +125,9 @@ export interface SyncOptions {
   // the cloud never got are kept in a new map: the deleted map's name, and
   // the new map's.
   onKept?: (name: string, kept: { id: string; name: string }) => void;
+  // Whether something is being typed into the map that it does not hold
+  // yet, such as a new name: a change of its own for `onKept`.
+  drafting?: () => boolean;
 }
 const unavailable = () =>
   new SyncError("Cloud saving is unavailable. Retrying…");
@@ -378,9 +381,10 @@ export class ProjectSync {
     await this.repository.preferences.sync(this.api, signal);
     this.#alive(signal);
     const { id, doc } = this.handle;
-    const kept = unsaved(doc, this.#committed)
-      ? await this.repository.keep(id, doc)
-      : undefined;
+    const kept =
+      unsaved(doc, this.#committed) || this.#options.drafting?.()
+        ? await this.repository.keep(id, doc)
+        : undefined;
     await this.repository.remove(id, { elsewhere: true, kept: kept?.id });
     this.#setStatus({ status: "disabled" });
     if (kept) this.#options.onKept?.(projectName(doc) ?? "", kept);
@@ -432,7 +436,9 @@ export class ProjectSync {
       this.#registrationStarted = true;
       await this.repository.markCloudAttempted(this.handle.id);
       this.#alive(signal);
-      await this.api.register(this.handle.id, signal);
+      const createdAt = await this.repository.createdAt(this.handle.id);
+      this.#alive(signal);
+      await this.api.register(this.handle.id, signal, { createdAt });
       this.#alive(signal);
       await this.repository.markRegistered(this.handle.id);
       this.#alive(signal);
@@ -666,6 +672,14 @@ export async function discoverProjects(
   for (const project of projects) {
     signal.throwIfAborted();
     const known = knownProjects.get(project.projectId);
+    // A map downloaded before shows when it was made, not when it came.
+    if (
+      known &&
+      project.createdAt &&
+      project.createdAt < known.createdAt &&
+      !deleted.has(project.projectId)
+    )
+      await repository.setCreatedAt(project.projectId, project.createdAt);
     if (
       deleted.has(project.projectId) ||
       (known &&
@@ -686,6 +700,8 @@ export async function discoverProjects(
         signal,
       );
       await handle.close();
+      if (project.createdAt)
+        await repository.setCreatedAt(project.projectId, project.createdAt);
     } catch (error) {
       // A cloud that is busy or unreachable for one map may serve the next;
       // signing in again or a refusal holds for every map.
@@ -806,6 +822,8 @@ export async function openLatestCloudProject(
     latest.projectId,
     signal,
   );
+  if (latest.createdAt)
+    await repository.setCreatedAt(handle.id, latest.createdAt).catch(() => {});
   await repository.setLatestProject(handle.id).catch(() => {});
   return handle;
 }
@@ -827,11 +845,19 @@ export class CloudWorkspace {
   readonly #onCatalog: () => void;
   // See `SyncOptions.onKept`; for the maps not open, whose syncs run here.
   readonly #onKept?: SyncOptions["onKept"];
+  // See `SyncOptions.drafting`; for the open map.
+  readonly #drafting?: SyncOptions["drafting"];
   #active?: ProjectSync;
   #background?: ProjectSync;
   readonly #queryKey: readonly string[];
   readonly #observer: QueryObserver<null, Error, null, null, readonly string[]>;
   readonly #stopQuery: () => void;
+  // A listing every few seconds, much lighter than a pass, which starts a
+  // pass when the account's maps change: one deleted, made or restored on
+  // another device reaches this one within moments, not with the next pass.
+  readonly #watch: QueryObserver<null, Error, null, null, readonly string[]>;
+  readonly #stopWatch: () => void;
+  #listedIds?: Set<string>;
   #authPaused = false;
 
   constructor(
@@ -840,7 +866,7 @@ export class CloudWorkspace {
     onCatalog: () => void,
     api?: LoroApi,
     queryClient?: QueryClient,
-    onKept?: SyncOptions["onKept"],
+    { onKept, drafting }: Pick<SyncOptions, "onKept" | "drafting"> = {},
   ) {
     this.repository = repository;
     this.api =
@@ -854,6 +880,7 @@ export class CloudWorkspace {
     this.#onStatus = onStatus;
     this.#onCatalog = onCatalog;
     this.#onKept = onKept;
+    this.#drafting = drafting;
     this.#queryKey = [
       "cloud-workspace",
       repository.names.catalog,
@@ -874,6 +901,31 @@ export class CloudWorkspace {
       gcTime: 0,
     });
     this.#stopQuery = this.#observer.subscribe(() => {});
+    this.#watch = new QueryObserver(this.api.queryClient, {
+      queryKey: [...this.#queryKey, "listing"] as readonly string[],
+      queryFn: () => this.#watchListing(),
+      networkMode: "online",
+      refetchInterval: 5_000,
+      retry: false,
+      gcTime: 0,
+    });
+    this.#stopWatch = this.#watch.subscribe(() => {});
+  }
+  async #watchListing(): Promise<null> {
+    if (this.#abort.signal.aborted || this.#authPaused) return null;
+    const ids = new Set(
+      (await this.api.list(this.#abort.signal)).map(
+        (project) => project.projectId,
+      ),
+    );
+    const before = this.#listedIds;
+    this.#listedIds = ids;
+    if (
+      before &&
+      (before.size !== ids.size || [...ids].some((id) => !before.has(id)))
+    )
+      this.refresh();
+    return null;
   }
   activate(handle: ProjectHandle) {
     if (this.#abort.signal.aborted || this.#authPaused) return;
@@ -881,6 +933,7 @@ export class CloudWorkspace {
     this.#onStatus({ status: "saving" });
     this.#active = new ProjectSync(handle, this.repository, {
       api: this.api,
+      drafting: this.#drafting,
       onStatus: (status) => {
         if (this.#abort.signal.aborted) return;
         if (status.status === "auth") this.#pauseForAuth(status.message);
@@ -997,6 +1050,7 @@ export class CloudWorkspace {
     if (this.#authPaused || this.#abort.signal.aborted) return;
     this.#authPaused = true;
     this.#observer.setOptions({ ...this.#observer.options, enabled: false });
+    this.#watch.setOptions({ ...this.#watch.options, enabled: false });
     this.#active?.pauseForAuth(message);
     this.#background?.pauseForAuth(message);
     this.#onStatus({ status: "auth", message });
@@ -1005,6 +1059,12 @@ export class CloudWorkspace {
     this.#abort.abort();
     this.#stopQuery();
     this.#observer.destroy();
+    this.#stopWatch();
+    this.#watch.destroy();
+    this.api.queryClient.removeQueries({
+      queryKey: [...this.#queryKey, "listing"],
+      exact: true,
+    });
     void this.api.queryClient.cancelQueries({
       queryKey: this.#queryKey,
       exact: true,

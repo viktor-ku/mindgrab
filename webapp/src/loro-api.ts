@@ -18,6 +18,8 @@ const record = z.object({
   name: z.string().nullable(),
   // Listed projects report their last committed change; registration does not.
   updatedAt: z.string().optional(),
+  // Listed projects also say when they were made, if the cloud knows.
+  createdAt: z.string().datetime().optional(),
 });
 // Listed projects also name the cloud copy's revision.
 const listed = record.extend({ revision: sequence });
@@ -109,12 +111,21 @@ export class LoroApi {
     );
   }
 
-  register(id: string, signal: AbortSignal) {
+  // `fresh`: for a new map, such as an import or a claimed copy, which may
+  // not take the id of a map the account deleted (a "project_id_conflict"):
+  // the deleted map's other devices would merge its history into it.
+  // `createdAt`: when the map was made, which the account's other devices
+  // show rather than when it reached them.
+  register(
+    id: string,
+    signal: AbortSignal,
+    { fresh = false, createdAt }: { fresh?: boolean; createdAt?: string } = {},
+  ) {
     return executeMutation(
       this.queryClient,
       {
         mutationKey: this.#key(signal, "register", id),
-        mutationFn: () => this.#register(id, signal),
+        mutationFn: () => this.#register(id, signal, fresh, createdAt),
       },
       undefined,
     );
@@ -309,11 +320,22 @@ export class LoroApi {
     });
   }
 
-  async #register(id: string, signal: AbortSignal) {
+  async #register(
+    id: string,
+    signal: AbortSignal,
+    fresh: boolean,
+    createdAt?: string,
+  ) {
+    const made = createdAt ? Date.parse(createdAt) : Number.NaN;
     const result = record.parse(
       await this.#json(
         "createProject.php",
-        { projectId: id, schemaVersion: 1 },
+        {
+          projectId: id,
+          schemaVersion: 1,
+          ...(fresh && { fresh }),
+          ...(made >= 0 && { createdAt: made }),
+        },
         signal,
       ),
     );

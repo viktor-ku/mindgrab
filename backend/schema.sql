@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS mindgrab_loro.projects (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS projects_owner ON mindgrab_loro.projects(owner_id,id) WHERE NOT deleted;
+-- When the map was made, as the device that registered it says, never later
+-- than its registration. NULL for maps registered before this was kept.
+ALTER TABLE mindgrab_loro.projects ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
 -- A project's "anyone with the link can view" token. NULL keeps it private.
 ALTER TABLE mindgrab_loro.projects ADD COLUMN IF NOT EXISTS share_token TEXT UNIQUE;
 -- What share link viewers load: the map at `shared_revision` without its edit
