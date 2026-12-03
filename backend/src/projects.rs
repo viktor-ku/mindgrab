@@ -89,7 +89,26 @@ fn parse<T: serde::de::DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> R
     serde_json::from_slice(body).map_err(|_| ApiError::invalid())
 }
 async fn stored(app: &Backend, user: &User, id: Uuid) -> Result<Stored> {
-    sqlx::query_as("SELECT snapshot,revision FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await?.ok_or_else(ApiError::missing)
+    match sqlx::query_as("SELECT snapshot,revision FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await? {
+        Some(project) => Ok(project),
+        None => Err(absent(app, user, id).await),
+    }
+}
+/// Why the account has no map by this ID: it deleted the map, or never had
+/// it. Another account's map is one it never had.
+async fn absent(app: &Backend, user: &User, id: Uuid) -> ApiError {
+    let deleted: std::result::Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT deleted FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(&app.pool)
+    .await;
+    match deleted {
+        Ok(Some(true)) => ApiError::deleted(),
+        Ok(_) => ApiError::missing(),
+        Err(error) => error.into(),
+    }
 }
 /// The project's committed revision, without reading its snapshot: sockets
 /// look it up on every change and every 20 seconds.
@@ -362,7 +381,9 @@ pub async fn rpc(
             let id = args.project_id;
             // Most reads find nothing new: those are answered without reading
             // the snapshot or taking a turn.
-            let (revision, initialized): (i64, bool) = sqlx::query_as("SELECT revision,snapshot IS NOT NULL FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await?.ok_or_else(ApiError::missing)?;
+            let Some((revision, initialized)): Option<(i64, bool)> = sqlx::query_as("SELECT revision,snapshot IS NOT NULL FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await? else {
+                return Err(absent(&app, &user, id).await);
+            };
             if args.revision == Some(revision.to_string()) {
                 return Ok(Json(changes(id, "loro-update", &[], None, revision)).into_response());
             }

@@ -4640,36 +4640,38 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       name: view().name(),
     });
   }
-  // Another tab deleted the map open here: this tab leaves it too.
+  // Another tab, or another device, deleted the map open here: this tab
+  // leaves it too.
   async function leaveIfDeleted(owner: ProjectRepository) {
     const id = activeHandle?.id;
     if (!id || handleRepository !== owner || deleteMapMutation.isPending)
       return;
-    if (!(await owner.isDeleted(id).catch(() => false))) return;
+    const mark = (await owner.deleted().catch(() => undefined))?.get(id);
+    if (!mark) return;
     if (activeHandle?.id !== id || deleteMapMutation.isPending) return;
     deleteMapMutation.mutate({
       id,
       owner,
       name: view().name(),
-      elsewhere: true,
+      elsewhere: mark.elsewhere ? "device" : "tab",
     });
   }
 
   // Deletes a map from this browser and, through the cloud workspace, from
   // Mindgrab Cloud, which turns off its share link. Another map takes the
   // screen first, which closes this one: the newest other map, or a new one
-  // when none is left, as on a first visit. `elsewhere`: another tab deleted
-  // it, and this one finishes the job for its own copy.
+  // when none is left, as on a first visit. `elsewhere`: another tab or
+  // device deleted it, and this one finishes the job for its own copy.
   async function performDeleteMap({
     id,
     owner,
     name,
-    elsewhere = false,
+    elsewhere,
   }: {
     id: string;
     owner: ProjectRepository;
     name: string;
-    elsewhere?: boolean;
+    elsewhere?: "tab" | "device";
   }) {
     finishWriting();
     finishProjectName();
@@ -4712,9 +4714,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       throw error;
     }
     showNotice({
-      message: elsewhere
-        ? `“${label}” was deleted in another tab`
-        : `Deleted “${label}”`,
+      message:
+        elsewhere === "device"
+          ? `“${label}” was deleted on another device`
+          : elsewhere
+            ? `“${label}” was deleted in another tab`
+            : `Deleted “${label}”`,
     });
     if (elsewhere || owner.scope.namespace === ANONYMOUS_NAMESPACE) return;
     try {

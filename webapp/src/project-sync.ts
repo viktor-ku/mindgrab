@@ -318,9 +318,15 @@ export class ProjectSync {
   }
   async #run(signal: AbortSignal): Promise<null> {
     try {
-      await withCloudLock(this.repository, this.handle.id, signal, () =>
-        this.#sync(signal),
-      );
+      await withCloudLock(this.repository, this.handle.id, signal, async () => {
+        try {
+          await this.#sync(signal);
+        } catch (error) {
+          if (!(error instanceof SyncError && error.code === "project_deleted"))
+            throw error;
+          await this.#deletedElsewhere(signal);
+        }
+      });
     } catch (error) {
       if (signal.aborted || this.#paused) throw error;
       // Opting out fenced this run; the next one deletes the cloud copy.
@@ -345,6 +351,19 @@ export class ProjectSync {
     }
     return null;
   }
+  // The account deleted this map's cloud copy since this device registered
+  // it, so it was deleted on another device: it is deleted here too, as a
+  // delete here would, with no cloud copy left to delete. Unless it only
+  // left the cloud, its cloud saving turned off on that device, which sends
+  // that to the account before deleting the copy (see below): the account's
+  // preferences, taken up first, then fence this run, and the next one
+  // finds the map kept out of the cloud.
+  async #deletedElsewhere(signal: AbortSignal) {
+    await this.repository.preferences.sync(this.api, signal);
+    this.#alive(signal);
+    await this.repository.remove(this.handle.id, { elsewhere: true });
+    this.#setStatus({ status: "disabled" });
+  }
   async #sync(signal: AbortSignal) {
     // A map deleted here, perhaps in another tab, is not saved again: that
     // would register it anew and bring its cloud copy back.
@@ -360,6 +379,10 @@ export class ProjectSync {
           (await this.repository.cloudAttempted(this.handle.id)))
       ) {
         this.#setStatus({ status: "deleting" });
+        // The account learns the map left the cloud before its copy goes, so
+        // its other devices keep theirs rather than delete them.
+        await this.repository.preferences.sync(this.api, signal);
+        signal.throwIfAborted();
         await this.api.remove(this.handle.id, signal);
         signal.throwIfAborted();
         await this.repository.markUnregistered(this.handle.id);
@@ -551,7 +574,9 @@ export class ProjectSync {
     });
     provider.on("connection-close", (event) => {
       if (this.destroyed || this.#paused || !event) return;
-      if (event.code === 1008)
+      // A map the account no longer has, such as one deleted on another
+      // device, is read again: the sync finds out what became of it.
+      if (event.code === 1008 && event.reason !== "Project unavailable")
         this.#pause({
           status: event.reason === "Sign in again" ? "auth" : "blocked",
           message: event.reason,

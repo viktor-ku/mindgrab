@@ -36,6 +36,8 @@ const DELETED = "deleted/";
 interface DeletedMark {
   // Its cloud copy is still to be deleted.
   cloud: boolean;
+  // Deleted on another device: the cloud said the account deleted it.
+  elsewhere?: boolean;
 }
 const DEFAULT_OPEN_TIMEOUT_MS = 10_000;
 const TRIM_DELAY_MS = 1000;
@@ -1254,12 +1256,13 @@ export class ProjectRepository {
   // back: a sync or another tab that still has it open, or a cloud listing
   // read before the delete. An account's map also has its cloud copy, and
   // with it its share link, deleted by the cloud workspace (see
-  // `deleteCloudCopies` in project-sync.ts).
-  async remove(id: string) {
+  // `deleteCloudCopies` in project-sync.ts). `elsewhere`: the account
+  // deleted it on another device, so no cloud copy is left to delete.
+  async remove(id: string, { elsewhere = false } = {}) {
     this.#assertOpen();
-    const mark: DeletedMark = {
-      cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE,
-    };
+    const mark: DeletedMark = elsewhere
+      ? { cloud: false, elsewhere }
+      : { cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE };
     await this.#catalog.updatePreference(
       `${DELETED}${id}`,
       (value) => value ?? mark,
@@ -1286,14 +1289,18 @@ export class ProjectRepository {
     return (await this.#catalog.preference(`${DELETED}${id}`)) !== undefined;
   }
 
-  // The maps deleted here, each with whether its cloud copy is still to go.
+  // The maps deleted here, each with whether its cloud copy is still to go
+  // and whether it was deleted on another device.
   async deleted(): Promise<Map<string, DeletedMark>> {
     this.#assertOpen();
     return new Map(
-      (await this.#catalog.preferences(DELETED)).map(([key, value]) => [
-        key.slice(DELETED.length),
-        { cloud: !!(value as DeletedMark | undefined)?.cloud },
-      ]),
+      (await this.#catalog.preferences(DELETED)).map(([key, value]) => {
+        const mark = value as DeletedMark | undefined;
+        return [
+          key.slice(DELETED.length),
+          { cloud: !!mark?.cloud, ...(mark?.elsewhere && { elsewhere: true }) },
+        ];
+      }),
     );
   }
 

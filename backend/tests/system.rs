@@ -340,12 +340,34 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
             .status(),
         200
     );
-    assert_eq!(upload(&f, &alice, id, &a).await.status(), 404);
+    // Saves and reads say the map was deleted, so the account's other
+    // devices delete their copies too.
+    let refused = upload(&f, &alice, id, &a).await;
+    assert_eq!(refused.status(), 404);
     assert_eq!(
-        f.rpc("getProjectSnapshot", &alice, json!({"projectId":id}))
-            .await
-            .status(),
-        404
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_deleted"}})
+    );
+    let refused = f
+        .rpc("getProjectSnapshot", &alice, json!({"projectId":id}))
+        .await;
+    assert_eq!(refused.status(), 404);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_deleted"}})
+    );
+    // A map the account never had is not one it deleted.
+    let refused = f
+        .rpc(
+            "getProjectSnapshot",
+            &alice,
+            json!({"projectId":Uuid::new_v4()}),
+        )
+        .await;
+    assert_eq!(refused.status(), 404);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_not_found"}})
     );
     let list: Value = f
         .rpc("listProjects", &alice, json!({"limit":100}))
