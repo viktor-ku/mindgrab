@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   choosable,
   clipName,
   filterMaps,
   type LinkMapChoice,
   linkMapRows,
+  mapChoiceDetail,
   truncate,
   usedInLabel,
 } from "../src/link-map-picker";
@@ -148,4 +149,22 @@ test("names are cut between whole characters, never inside an emoji", () => {
   expect(truncate("🇯🇵".repeat(25), 30)).toBe(`${"🇯🇵".repeat(7)}…`);
   expect(truncate("Recipes", 30)).toBe("Recipes");
   expect(truncate("Quarterly planning", 10)).toBe("Quarterly…");
+});
+
+describe("mapChoiceDetail", () => {
+  const map = (id: string, name: string, usedIn = 0) => ({
+    id,
+    name,
+    usedIn,
+    createdAt: "2026-12-01T10:00:00.000Z",
+  });
+  test("names when a map was made only when another shares its name", () => {
+    const a = map("a", "Recipes", 1);
+    const b = map("b", " recipes ");
+    const c = map("c", "Pantry");
+    expect(mapChoiceDetail(a, [a, b, c])).toMatch(/^Made .+ · Used in 1 map$/);
+    expect(mapChoiceDetail(b, [a, b, c])).toMatch(/^Made /);
+    expect(mapChoiceDetail(c, [a, b, c])).toBeUndefined();
+    expect(mapChoiceDetail(a, [a, c])).toBe("Used in 1 map");
+  });
 });

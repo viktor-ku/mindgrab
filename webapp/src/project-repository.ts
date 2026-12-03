@@ -1074,7 +1074,7 @@ export class ProjectRepository {
   // other imported maps still lead to it; otherwise, as for a copy of a map
   // still here, it takes a fresh UUID.
   async importContent(content: DocumentView, id?: string) {
-    if (id && !(await this.hasProject(id)))
+    if (id && (await this.#restorable(id)) && !(await this.hasProject(id)))
       try {
         return await this.#importAs(id, content);
       } catch (error) {
@@ -1082,6 +1082,18 @@ export class ProjectRepository {
         if (!(error instanceof ProjectExistsError)) throw error;
       }
     return this.#importAs(crypto.randomUUID(), content);
+  }
+
+  // A backup of a map deleted here brings it back under its id, so the
+  // links that showed "Map not found" lead to it again: its deleted mark
+  // goes. Not while its cloud copy is still to be deleted, which would
+  // delete the restored map too; that import takes a fresh id.
+  async #restorable(id: string) {
+    const mark = (await this.deleted()).get(id);
+    if (!mark) return true;
+    if (mark.cloud) return false;
+    await this.#catalog.setPreference(`${DELETED}${id}`, undefined);
+    return true;
   }
 
   async #importAs(id: string, content: DocumentView) {

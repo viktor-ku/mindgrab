@@ -20,7 +20,7 @@ import {
   type LinkMapMode,
   type LinkMapRow,
   linkMapRows,
-  usedInLabel,
+  mapChoiceDetail,
 } from "./link-map-picker";
 import { MapThumb } from "./map-thumb";
 import { press } from "./press";
@@ -278,7 +278,7 @@ function PickerBody(props: LinkMapPickerProps) {
                               <span class="link-map-current">Linked</span>
                             </Show>
                           </span>
-                          <Show when={usedInLabel(map().usedIn)}>
+                          <Show when={mapChoiceDetail(map(), props.maps ?? [])}>
                             {(label) => (
                               <span class="link-map-detail">{label()}</span>
                             )}

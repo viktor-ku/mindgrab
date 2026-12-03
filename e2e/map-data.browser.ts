@@ -244,3 +244,84 @@ test("backups of linked maps keep their links when imported elsewhere", async ()
   expect(copy).not.toBe(home);
   expect((await cookingIdea()).map).toBe(recipes);
 });
+
+test("importing the backup of a deleted map brings it back, and its links lead to it again", async () => {
+  const { recipes, home } = await linkedMaps();
+  await openMap(recipes);
+  const backup = await download("Export JSON");
+  await projectMenu("Delete map…");
+  const dialog = page.getByRole("dialog", { name: /Delete/ });
+  await dialog.getByRole("button", { name: "Delete map", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction((id) => window.harness.projectId() === id, home);
+  const idea = await cookingIdea();
+  await page.waitForSelector(
+    `[data-node-id="${idea.id}"][data-map-link="missing"]`,
+  );
+
+  expect(await uploadProject(backup)).toBe(recipes);
+  // It stays: a reload still has it, and the link resolves.
+  await openMap(home);
+  await page.reload();
+  await ready();
+  await page.waitForSelector(
+    `[data-node-id="${idea.id}"][data-map-link="ready"]`,
+  );
+  await openMap(recipes);
+});
+
+test("Enter in search keeps the result shown highlighted, after another device's edit changed the list", async () => {
+  const root = await rootId();
+  const first = await addChild(root, "Recipes one");
+  const second = await addChild(root, "Recipes two");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+f");
+  const field = page.getByRole("searchbox", { name: "Search ideas" });
+  await field.fill("recipes");
+  const results = page
+    .getByRole("listbox", { name: "Search results" })
+    .getByRole("option");
+  await page.waitForFunction(
+    (id) =>
+      document
+        .querySelector("[data-selected=true]")
+        ?.getAttribute("data-node-id") === id,
+    first,
+  );
+  // Another device renames the first result: only the second is left.
+  await call("edit", first, 0, "Recipes one".length, "Pantry");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('[aria-label="Search results"] [role="option"]')
+        .length === 1,
+  );
+  expect(await results.first().textContent()).toContain("Recipes two");
+  await field.press("Enter");
+  await field.waitFor({ state: "detached" });
+  expect(
+    await page.locator("[data-selected=true]").getAttribute("data-node-id"),
+  ).toBe(second);
+});
+
+test("the highlighted search result scrolls into view", async () => {
+  const root = await rootId();
+  for (let index = 1; index <= 30; index++)
+    await call("addChild", root, `Card ${index}`);
+  await page.waitForFunction(
+    () => document.querySelectorAll("[data-node-id]").length > 30,
+  );
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+f");
+  const field = page.getByRole("searchbox", { name: "Search ideas" });
+  await field.fill("card");
+  for (let step = 0; step < 20; step++) await field.press("ArrowDown");
+  const inView = await page.evaluate(() => {
+    const list = document.querySelector('[aria-label="Search results"]');
+    const row = list?.querySelector('[aria-selected="true"]');
+    if (!list || !row) return false;
+    const l = list.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    return r.top >= l.top - 1 && r.bottom <= l.bottom + 1;
+  });
+  expect(inView).toBe(true);
+});

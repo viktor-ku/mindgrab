@@ -8,6 +8,8 @@ export interface LinkMapChoice {
   shape?: MapShape;
   // How many maps already link to it.
   usedIn: number;
+  // When it was made (ISO), to tell apart maps of the same name.
+  createdAt?: string;
 }
 
 // How the picked map joins the idea: linked, so the idea follows the map, or
@@ -79,6 +81,31 @@ export function linkMapRows(
 export function usedInLabel(count: number) {
   if (count <= 0) return undefined;
   return `Used in ${count} ${count === 1 ? "map" : "maps"}`;
+}
+
+const MADE = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+// The line under a map in the picker: when it was made, if another map
+// shares its name (a copy, or a re-imported backup), and how many maps use it.
+export function mapChoiceDetail(
+  map: LinkMapChoice,
+  maps: readonly LinkMapChoice[],
+) {
+  const name = map.name.trim().toLocaleLowerCase();
+  const twin = maps.some(
+    (other) =>
+      other.id !== map.id && other.name.trim().toLocaleLowerCase() === name,
+  );
+  const made =
+    twin && map.createdAt && !Number.isNaN(Date.parse(map.createdAt))
+      ? `Made ${MADE.format(new Date(map.createdAt))}`
+      : undefined;
+  return (
+    [made, usedInLabel(map.usedIn)].filter(Boolean).join(" · ") || undefined
+  );
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });

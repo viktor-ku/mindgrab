@@ -500,6 +500,14 @@ test("a peek shows the map view only, follows its idea, and Esc or a press outsi
   await page.mouse.up();
   expect(await inner.evaluate((el) => el.style.transform)).not.toBe(before);
   expect(await node(idea).boundingBox()).toEqual(behind);
+  // So do the keys: the arrows pan, + zooms, and the map behind stays.
+  for (const key of ["ArrowDown", "ArrowRight", "+"]) {
+    const was = await inner.evaluate((el) => el.style.transform);
+    await page.keyboard.press(key);
+    expect(await inner.evaluate((el) => el.style.transform)).not.toBe(was);
+  }
+  expect(await node(idea).boundingBox()).toEqual(behind);
+  expect(await selected()).toBe(idea);
   // Tab goes round the peek's own buttons and never reaches the map.
   const focusedText = () =>
     page.evaluate(() =>

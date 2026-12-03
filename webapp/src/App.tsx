@@ -2953,6 +2953,23 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (result) untrack(() => previewResult(result.id));
     }),
   );
+  // The highlighted result stays in the list's view as the arrows move it.
+  createEffect(() => {
+    const index = searchIndex();
+    if (!searchResults().length) return;
+    document
+      .getElementById(`search-result-${index}`)
+      ?.scrollIntoView({ block: "nearest" });
+  });
+  // Keeps the result highlighted now. The list may have changed under the
+  // preview (an idea or a linked map renamed meanwhile), so it is the one
+  // shown highlighted that is selected, not the one previewed earlier.
+  function keepSearchResult(index = searchIndex()) {
+    const results = searchResults();
+    const result = results[Math.min(index, results.length - 1)];
+    if (result && selectedId() !== result.id) previewResult(result.id);
+    closeSearch(!!result);
+  }
 
   const projectMenuButton = () =>
     document.querySelector<HTMLButtonElement>(
@@ -4085,6 +4102,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         name: stored?.name ?? entry.name,
         shape: stored && mapShape(stored),
         usedIn: usedIn.get(entry.id) ?? 0,
+        createdAt: entry.createdAt,
       }));
   }
   function startLinking(idea = selectedId()) {
@@ -4212,12 +4230,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     };
     if (!entries.length) {
       if (!unlink) {
-        showNotice({ message: `“${name}” has no ideas to copy yet.` });
+        showNotice({
+          message: `“${name}” has only its central idea, so there is nothing to copy yet`,
+        });
         return;
       }
       command(change);
       showNotice({
-        message: `“${name}” had no ideas to copy, so this is a plain idea now`,
+        message: `“${name}” had only its central idea to copy, so this is a plain idea now`,
         action: { label: "Undo", run: undo },
       });
       return;
@@ -6837,7 +6857,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   const count = searchResults().length;
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    closeSearch(count > 0);
+                    keepSearchResult();
                   } else if (
                     count &&
                     (e.key === "ArrowDown" || e.key === "ArrowUp")
@@ -6886,7 +6906,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       onPointerEnter={() => setSearchIndex(index())}
                       {...press(() => {
                         setSearchIndex(index());
-                        closeSearch(true);
+                        keepSearchResult(index());
                       })}
                     >
                       <span class="block truncate text-sm text-stone-800">

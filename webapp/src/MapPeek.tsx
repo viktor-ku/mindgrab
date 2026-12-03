@@ -217,6 +217,36 @@ export function MapPeek(props: {
     };
   };
 
+  // The keys move the map as the wheel and a drag do: the arrows pan (Shift
+  // pans further), Page Up and Page Down pan a screen, + and − zoom about
+  // the middle.
+  const KEY_STEP = 60;
+  function keyboardMove(e: KeyboardEvent) {
+    const step = e.shiftKey ? KEY_STEP * 4 : KEY_STEP;
+    const page = body.clientHeight * 0.8;
+    const pans: Record<string, [number, number]> = {
+      ArrowLeft: [step, 0],
+      ArrowRight: [-step, 0],
+      ArrowUp: [0, step],
+      ArrowDown: [0, -step],
+      PageUp: [0, page],
+      PageDown: [0, -page],
+    };
+    const pan = pans[e.key];
+    if (pan) {
+      e.preventDefault();
+      moved = true;
+      batch(() => {
+        setLeft(left() + pan[0]);
+        setTop(top() + pan[1]);
+      });
+    } else if (e.key === "+" || e.key === "=" || e.key === "-") {
+      e.preventDefault();
+      moved = true;
+      zoomAround(zoom() * (e.key === "-" ? 1 / 1.25 : 1.25), { x: 0, y: 0 });
+    }
+  }
+
   // Drag to pan with a mouse or one finger; pinch with two.
   const pointers = new Map<number, { x: number; y: number }>();
   let gesture:
@@ -305,7 +335,7 @@ export function MapPeek(props: {
       ) {
         e.preventDefault();
         props.onClose();
-      }
+      } else if (!e.altKey && !mod) keyboardMove(e);
     });
     makeEventListener(panel, "contextmenu", (e) => {
       e.preventDefault();
@@ -417,7 +447,10 @@ export function MapPeek(props: {
         <h2 class="map-peek-name" title={props.name}>
           {props.name}
         </h2>
-        <span class="map-peek-mode">
+        <span
+          class="map-peek-mode"
+          title="Drag or use the arrow keys to look around; + and − zoom"
+        >
           <EyeIcon class="size-3.5" />
           View only
         </span>
