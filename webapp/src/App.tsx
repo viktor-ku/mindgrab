@@ -64,6 +64,7 @@ import {
   moveNode,
   ORIGIN,
   projectForest,
+  projectName,
   setNodeMap,
   setNodeNote,
   renameProject,
@@ -4746,6 +4747,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       owner,
       name: view().name(),
       elsewhere: mark.elsewhere ? "device" : "tab",
+      kept: mark.kept,
     });
   }
 
@@ -4754,22 +4756,27 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // screen first, which closes this one: the newest other map, or a new one
   // when none is left, as on a first visit. `elsewhere`: another tab or
   // device deleted it, and this one finishes the job for its own copy.
+  // `kept`: the map this device kept of it, with the changes made here that
+  // the cloud never got; it takes the screen, with anything typed since.
   async function performDeleteMap({
     id,
     owner,
     name,
     elsewhere,
+    kept,
   }: {
     id: string;
     owner: ProjectRepository;
     name: string;
     elsewhere?: "tab" | "device";
+    kept?: string;
   }) {
     finishWriting();
     finishProjectName();
     setDeleteOpen(false);
     const target = repository;
     const label = truncate(name, 40);
+    let keptName: string | undefined;
     try {
       // Marked before anything else is awaited, so a tab closed as soon as
       // the dialog is gone has still deleted it.
@@ -4793,6 +4800,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         trailBack();
         await until(() => doc().id !== id || late());
         clearTimeout(timer);
+      }
+      if (kept && doc().id === id) {
+        const handle = await owner.open(kept).catch(() => undefined);
+        keptName = handle && projectName(handle.doc);
+        if (handle)
+          await activate(handle, owner, { merge: () => doc().snapshot() });
       }
       if (doc().id === id) {
         const others = (await target.list())
@@ -4831,7 +4844,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     showNotice({
       message:
         elsewhere === "device"
-          ? `“${label}” was deleted on another device`
+          ? `“${label}” was deleted on another device${keptName ? `. Changes made here are kept in “${truncate(keptName, 60)}”` : ""}`
           : elsewhere
             ? `“${label}” was deleted in another tab`
             : `Deleted “${label}”`,

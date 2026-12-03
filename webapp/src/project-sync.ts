@@ -358,10 +358,17 @@ export class ProjectSync {
   // that to the account before deleting the copy (see below): the account's
   // preferences, taken up first, then fence this run, and the next one
   // finds the map kept out of the cloud.
+  // Changes made here that the cloud never got, such as ideas added offline
+  // or text typed since, were not the other device's to delete: they are
+  // kept in a new map beside it (see `ProjectRepository.keep`).
   async #deletedElsewhere(signal: AbortSignal) {
     await this.repository.preferences.sync(this.api, signal);
     this.#alive(signal);
-    await this.repository.remove(this.handle.id, { elsewhere: true });
+    const { id, doc } = this.handle;
+    const kept = unsaved(doc, this.#committed)
+      ? await this.repository.keep(id, doc)
+      : undefined;
+    await this.repository.remove(id, { elsewhere: true, kept });
     this.#setStatus({ status: "disabled" });
   }
   async #sync(signal: AbortSignal) {

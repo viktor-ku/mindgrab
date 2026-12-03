@@ -8,9 +8,11 @@ import {
   openProjectDocument,
   projectName,
   readProject,
+  renameProject,
 } from "./project-document";
 import type { NewNode, DocumentView, ProjectState } from "./project-document";
 import {
+  copyMapPreferences,
   levelRows,
   PreferenceStore,
   resolvePreferences,
@@ -38,6 +40,9 @@ interface DeletedMark {
   cloud: boolean;
   // Deleted on another device: the cloud said the account deleted it.
   elsewhere?: boolean;
+  // The map this device kept of it, holding the changes made here that the
+  // cloud never got; see `ProjectRepository.keep`.
+  kept?: string;
 }
 // What a map imported under a fresh id, because the id its backup names was
 // taken elsewhere, took instead; see `ProjectRepository.importedAs`.
@@ -1266,8 +1271,11 @@ export class ProjectRepository {
   // with it its share link, deleted by the cloud workspace (see
   // `deleteCloudCopies` in project-sync.ts). `elsewhere`: the account
   // deleted it on another device, so no cloud copy is left to delete.
-  async remove(id: string, { elsewhere = false } = {}) {
-    await this.markDeleted(id, { elsewhere });
+  async remove(
+    id: string,
+    { elsewhere = false, kept }: { elsewhere?: boolean; kept?: string } = {},
+  ) {
+    await this.markDeleted(id, { elsewhere, kept });
     if (this.#latest === id) this.#latest = undefined;
     this.#memoryEntries.delete(id);
     this.#volatile.delete(id);
@@ -1289,10 +1297,13 @@ export class ProjectRepository {
   // The mark alone, first thing when a delete is confirmed: even if the tab
   // closes before `remove` runs, the map is gone from the list, can't be
   // opened, and its cloud copy is still deleted on a later visit.
-  async markDeleted(id: string, { elsewhere = false } = {}) {
+  async markDeleted(
+    id: string,
+    { elsewhere = false, kept }: { elsewhere?: boolean; kept?: string } = {},
+  ) {
     this.#assertOpen();
     const mark: DeletedMark = elsewhere
-      ? { cloud: false, elsewhere }
+      ? { cloud: false, elsewhere, ...(kept && { kept }) }
       : { cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE };
     await this.#catalog.updatePreference(
       `${DELETED}${id}`,
@@ -1300,6 +1311,25 @@ export class ProjectRepository {
     );
     // Other tabs learn of it now: this one may close before `remove`.
     this.#announce();
+  }
+
+  // Keeps what this device holds of a map about to be deleted, history and
+  // all, as a new map under a fresh id beside it, named to say so, with the
+  // map's own preferences. Gives the new map's id. A map deleted on another
+  // device keeps this way the changes made here that the cloud never got.
+  async keep(id: string, doc: ProjectDocument) {
+    this.#assertOpen();
+    const kept = crypto.randomUUID();
+    const seed = openProjectDocument(kept, [doc.snapshot()]);
+    const name = [...(projectName(doc) || "Untitled map")];
+    renameProject(
+      seed,
+      `${name.length > 100 ? `${name.slice(0, 99).join("")}…` : name.join("")} (kept from this device)`,
+    );
+    await copyMapPreferences(this.preferences, id, this.preferences, kept);
+    const handle = await this.#createFromSeed(kept, seed);
+    await handle.close();
+    return kept;
   }
 
   // Takes back a mark whose delete could not go ahead.
@@ -1322,7 +1352,11 @@ export class ProjectRepository {
         const mark = value as DeletedMark | undefined;
         return [
           key.slice(DELETED.length),
-          { cloud: !!mark?.cloud, ...(mark?.elsewhere && { elsewhere: true }) },
+          {
+            cloud: !!mark?.cloud,
+            ...(mark?.elsewhere && { elsewhere: true }),
+            ...(typeof mark?.kept === "string" && { kept: mark.kept }),
+          },
         ];
       }),
     );
