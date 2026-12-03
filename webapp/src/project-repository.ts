@@ -1256,14 +1256,7 @@ export class ProjectRepository {
   // with it its share link, deleted by the cloud workspace (see
   // `deleteCloudCopies` in project-sync.ts).
   async remove(id: string) {
-    this.#assertOpen();
-    const mark: DeletedMark = {
-      cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE,
-    };
-    await this.#catalog.updatePreference(
-      `${DELETED}${id}`,
-      (value) => value ?? mark,
-    );
+    await this.markDeleted(id);
     if (this.#latest === id) this.#latest = undefined;
     this.#memoryEntries.delete(id);
     this.#volatile.delete(id);
@@ -1280,6 +1273,26 @@ export class ProjectRepository {
     await deleteDatabase(this.names.project(id), this.#timeoutMs).catch(
       () => {},
     );
+  }
+
+  // The mark alone, first thing when a delete is confirmed: even if the tab
+  // closes before `remove` runs, the map is gone from the list, can't be
+  // opened, and its cloud copy is still deleted on a later visit.
+  async markDeleted(id: string) {
+    this.#assertOpen();
+    const mark: DeletedMark = {
+      cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE,
+    };
+    await this.#catalog.updatePreference(
+      `${DELETED}${id}`,
+      (value) => value ?? mark,
+    );
+  }
+
+  // Takes back a mark whose delete could not go ahead.
+  async unmarkDeleted(id: string) {
+    this.#assertOpen();
+    await this.#catalog.setPreference(`${DELETED}${id}`, undefined);
   }
 
   async isDeleted(id: string) {

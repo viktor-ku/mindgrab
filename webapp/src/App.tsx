@@ -3894,9 +3894,22 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   function trailBack() {
     const step = mapTrail().at(-1);
     if (!step || openMutation.isPending || addressMutation.isPending) return;
-    if (entryTrail().at(-1) === step.key && router.history.canGoBack())
-      router.history.back();
-    else void backAlongTrail("push");
+    void (async () => {
+      // Its map was deleted, here or in another tab: there is no way back,
+      // and moving through history would only pile up entries for this map.
+      if (await step.owner.isDeleted(step.from).catch(() => false)) {
+        if (mapTrail().at(-1) !== step) return;
+        setMapTrail([]);
+        showNotice({
+          message: `“${truncate(trailName(step), 40)}” was deleted, so there is no way back to it`,
+        });
+        return;
+      }
+      if (mapTrail().at(-1) !== step) return;
+      if (entryTrail().at(-1) === step.key && router.history.canGoBack())
+        router.history.back();
+      else void backAlongTrail("push");
+    })();
   }
   async function backAlongTrail(address: AddressMode) {
     const step = mapTrail().at(-1);
@@ -4624,14 +4637,22 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     deleteTarget = { id: doc().id, owner: activeOwner() };
     setDeleteOpen(true);
   }
+  // Dialogs about the open map close when another map takes the screen
+  // (Back, Forward, another tab): left open, they would act on that map
+  // instead, such as sharing a private one.
   createEffect(
     on(
       () => doc().id,
       (id) => {
-        if (untrack(deleteOpen) && deleteTarget?.id !== id) {
-          deleteTarget = undefined;
-          setDeleteOpen(false);
-        }
+        untrack(() => {
+          if (deleteOpen() && deleteTarget?.id !== id) {
+            deleteTarget = undefined;
+            setDeleteOpen(false);
+          }
+          if (showShare()) setShowShare(false);
+          if (showImage()) setShowImage(false);
+          if (menuOpen()) setMenuOpen(false);
+        });
       },
       { defer: true },
     ),
@@ -4692,6 +4713,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       const claim = (await owner.list({ includeClaims: true })).find(
         (entry) => entry.id === id,
       )?.claim;
+      // Marked first, so a tab closed while another map opens has still
+      // deleted it.
+      if (!elsewhere) await owner.markDeleted(id);
       // A map opened from a map idea goes back the way it came, as Back
       // would: the idea it was opened from is selected again, and the
       // history entry left behind is the deleted map's, not a second copy
@@ -4729,7 +4753,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       }
       if (!owned(owner) || disposed) return;
       // Still on screen: another map did not open, so nothing is deleted.
-      if (doc().id === id) throw new Error(`Could not delete “${label}”.`);
+      if (doc().id === id) {
+        if (!elsewhere) await owner.unmarkDeleted(id).catch(() => {});
+        throw new Error(`Could not delete “${label}”.`);
+      }
       await owner.remove(id);
       // An anonymous map's copy in the account goes with it.
       if (claim && owner !== target && claim.ownerId === activeUserId)
@@ -4894,6 +4921,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }
 
   function load(id: string) {
+    // The open map is already here: choosing it only closes the menu.
+    if (id === doc().id) return;
     const source = anonymousRepo();
     const anonymous = source && !catalog.data?.some((map) => map.id === id);
     intendAddress(id, "push");
@@ -8285,16 +8314,28 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 If you shared it, its link stops working.
               </Show>
             </p>
-            <Show when={backlinks()}>
-              {(count) => (
-                <p>
-                  {count() === 1
-                    ? "1 idea in another map links"
-                    : `${count()} ideas in other maps link`}{" "}
-                  to it. {count() === 1 ? "It" : "They"} will show “Map not
-                  found”.
-                </p>
-              )}
+            {/* Always a line here, so the dialog doesn't jump when the
+                count arrives. */}
+            <Show
+              when={!backlinksQuery.isPlaceholderData}
+              fallback={
+                <p class="text-stone-500">Checking which maps link to it…</p>
+              }
+            >
+              <Show
+                when={backlinks()}
+                fallback={<p>No ideas in other maps link to it.</p>}
+              >
+                {(count) => (
+                  <p>
+                    {count() === 1
+                      ? "1 idea in another map links"
+                      : `${count()} ideas in other maps link`}{" "}
+                    to it. {count() === 1 ? "It" : "They"} will show “Map not
+                    found”.
+                  </p>
+                )}
+              </Show>
             </Show>
             <div class="mt-2 flex justify-end gap-2">
               <button

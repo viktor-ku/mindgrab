@@ -247,7 +247,9 @@ export function ShareDialog(props: {
               if (!busy() && !link.isError) toggle.mutate(!token());
             })}
           >
-            <span>{token() ? "On" : "Off"}</span>
+            {/* The switch shows its state; the words are for screen
+                readers, which a visible label would only crowd. */}
+            <span class="sr-only">{token() ? "On" : "Off"}</span>
           </button>
         </div>
         <Show when={url()}>

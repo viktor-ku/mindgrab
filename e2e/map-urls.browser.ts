@@ -387,6 +387,71 @@ test("Back while the delete confirmation is open closes it, and deletes nothing"
   await openMap(home);
 });
 
+test("Back with the image export or the project menu open closes it", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await projectMenu("Export image");
+  const image = page.getByRole("dialog", { name: "Export image" });
+  await image.waitFor();
+  await page.goBack();
+  await opened(home);
+  await image.waitFor({ state: "hidden" });
+
+  await page.goForward();
+  await opened(recipes);
+  await ready();
+  await page.getByRole("button", { name: "Project menu" }).click();
+  const menuItem = page.getByRole("menuitem", { name: "Delete map…" });
+  await menuItem.waitFor();
+  await page.goBack();
+  await opened(home);
+  await menuItem.waitFor({ state: "hidden" });
+});
+
+test("choosing the open map in Open map only closes the menu", async () => {
+  const { home } = await twoMaps();
+  const start = await historyIndex();
+  await projectMenu("Open map");
+  await page
+    .getByRole("menuitem", { name: new RegExp(` · ${home.slice(0, 8)}$`) })
+    .click();
+  await page.locator("#saved-projects").waitFor({ state: "hidden" });
+  await page.waitForTimeout(200);
+  expect(await call("projectId")).toBe(home);
+  expect(await historyIndex()).toBe(start);
+});
+
+test("the trail to a map deleted in another tab says so, and stays put", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  // Another tab deletes Home, the map this one came from.
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${home}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction((id) => window.harness.projectId() === id, home);
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction((id) => window.harness.projectId() !== id, home);
+  await other.close();
+
+  await trail().getByRole("button").click();
+  await notice("“Home” was deleted, so there is no way back to it").waitFor();
+  expect(await trail().count()).toBe(0);
+  expect(await call("projectId")).toBe(recipes);
+  await addressShows(recipes);
+});
+
 test("Forward then Back at once leaves the map the address names", async () => {
   const { recipes, home, idea } = await twoMaps();
   await node(idea).click();
@@ -546,4 +611,27 @@ test("a shared map opens a linked one with Ctrl+Enter, and its trail and Back le
   await sharedAt("home-link");
   await idea("Cooking").waitFor();
   expect(await historyIndex()).toBe(start);
+});
+
+test("a shared link that stopped working offers the way back to the map it was opened from", async () => {
+  await sharedMaps();
+  // Recipes' link was turned off after Home's list of shared maps was read.
+  await page.route(/\/api\/getSharedProject\.php$/, (route) => {
+    const { token } = route.request().postDataJSON() as { token: string };
+    if (token === "recipes-link")
+      return route.fulfill({ status: 404, json: {} });
+    return route.fallback();
+  });
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  await idea("Cooking").click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await sharedAt("recipes-link");
+  const back = page.getByRole("button", { name: "Back to “Home”" });
+  await back.click();
+  await sharedAt("home-link");
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-node-id][data-selected="true"]');
 });

@@ -238,9 +238,11 @@ test("deleting the only map leaves a fresh one", async () => {
   const scratch = await call("projectId");
   await addChild(await rootId(), "Draft");
   await projectMenu("Delete map…");
-  // No other map links to it, so the dialog says nothing about links.
+  // No other map links to it, and the dialog says so.
   await deleteDialog().getByText("“Scratch” will be deleted").waitFor();
-  expect(await deleteDialog().getByText("link to it").count()).toBe(0);
+  await deleteDialog()
+    .getByText("No ideas in other maps link to it.")
+    .waitFor();
   await deleteDialog()
     .getByRole("button", { name: "Delete map", exact: true })
     .click();

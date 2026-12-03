@@ -60,6 +60,7 @@ import { readSharedEntry } from "./shared-trail";
 import { type SideTab, SidePanel } from "./SidePanel";
 import { panelEdges, panelInsets } from "./view-insets";
 import { press } from "./press";
+import { MOD_LABEL } from "./ShortcutsSettings";
 
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 2.5;
@@ -103,7 +104,9 @@ export function SharedProject(props: { token: string }) {
     queryFn: ({ signal }) => fetchSharedProject(props.token, signal),
     enabled: !revoked(),
     staleTime: 0,
-    gcTime: 0,
+    // Kept a while, so Back and the trail show the map just seen at once
+    // while it is read again, instead of a blank page.
+    gcTime: 5 * 60_000,
     structuralSharing: false,
     refetchInterval: live() ? false : 5000,
     // A busy server (429) or a dropped connection is worth another try; a
@@ -848,9 +851,26 @@ export function SharedProject(props: { token: string }) {
                 new link.
               </p>
             </div>
-            <a href="/" class="primary-button">
-              Open Mindgrab
-            </a>
+            {/* Opened from another shared map: the way back stays. */}
+            <Show
+              when={trail.at(-1)}
+              fallback={
+                <a href="/" class="primary-button">
+                  Open Mindgrab
+                </a>
+              }
+            >
+              {(step) => (
+                <button
+                  type="button"
+                  class="primary-button inline-flex items-center gap-1.5"
+                  {...press(backAlongTrail)}
+                >
+                  <ArrowLeftIcon class="size-4 shrink-0" />
+                  <span class="max-w-56 truncate">Back to “{step().name}”</span>
+                </button>
+              )}
+            </Show>
           </>
         ))}
       </Show>
@@ -944,7 +964,7 @@ export function SharedProject(props: { token: string }) {
                 <button
                   type="button"
                   class="map-control inline-flex shrink-0 items-center gap-1.5"
-                  title={`Open ${map().name?.trim() || "this map"} (Ctrl+Enter)`}
+                  title={`Open “${map().name?.trim() || "this map"}” (${MOD_LABEL}Enter)`}
                   {...press(() => openShared(map()))}
                 >
                   <OpenMapIcon class="size-4" />

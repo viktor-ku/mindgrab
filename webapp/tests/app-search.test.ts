@@ -20,3 +20,8 @@ test("the editor's address keeps a map id and drops anything else there", () => 
       tab: "colors",
     });
 });
+
+test("a map id in capitals names the same map", () => {
+  const map = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b";
+  expect(appSearchSchema.parse({ map: map.toUpperCase() }).map).toBe(map);
+});

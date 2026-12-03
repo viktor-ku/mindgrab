@@ -19,7 +19,16 @@ export const appSearchSchema = z.looseObject({
   // Any text is kept, so an address naming no map here (a mistyped or
   // malformed id) says so instead of opening the usual map silently. Only
   // ids this browser lists are ever opened.
-  map: z.string().min(1).max(200).optional().catch(undefined),
+  map: z
+    .string()
+    .min(1)
+    .max(200)
+    // Ids are lowercase; one typed or pasted in capitals still names it.
+    .transform((text) =>
+      /^[0-9a-f-]{36}$/i.test(text) ? text.toLowerCase() : text,
+    )
+    .optional()
+    .catch(undefined),
   preferences: z.literal(true).optional().catch(undefined),
   tab: z.enum(PREFERENCE_TABS).optional().catch(undefined),
 });
