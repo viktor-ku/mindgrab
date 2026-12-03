@@ -108,6 +108,13 @@ const wellFormed = (value: string) =>
   );
 const WELL_FORMED = "Text contains an invalid character.";
 
+// A map id as the app writes it, lowercase; one in capitals, as from a hand
+// edit, names the same map.
+const ProjectIdSchema = z
+  .string()
+  .transform((id) => id.toLowerCase())
+  .refine(isProjectId);
+
 function nodeSchema(depth: number): z.ZodType<ProjectFileNode> {
   return z.lazy(() =>
     z.strictObject({
@@ -127,7 +134,7 @@ function nodeSchema(depth: number): z.ZodType<ProjectFileNode> {
       endGap: GapSchema.optional(),
       // A link that isn't a map id is dropped: the idea comes back as a
       // plain idea instead of the whole backup being refused.
-      map: z.string().refine(isProjectId).optional().catch(undefined),
+      map: ProjectIdSchema.optional().catch(undefined),
       children:
         depth < PROJECT_FILE_MAX_DEPTH
           ? z.array(nodeSchema(depth + 1))
@@ -142,7 +149,7 @@ const PortableProjectSchema = z
     version: z.literal(PROJECT_FILE_VERSION),
     project: z.strictObject({
       // An id that isn't a map id is dropped: the map imports under a new one.
-      id: z.string().refine(isProjectId).optional().catch(undefined),
+      id: ProjectIdSchema.optional().catch(undefined),
       name: z
         .string()
         .refine((name) => name.trim().length > 0, "Project name is required.")

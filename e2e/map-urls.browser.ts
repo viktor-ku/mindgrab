@@ -494,6 +494,40 @@ test("deleting a map opened from a map idea goes back to that idea", async () =>
   expect(await historyIndex()).toBe(start);
 });
 
+test("Forward onto a deleted map's entry stays put, with no second entry for the map shown", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const start = await historyIndex();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await projectMenu("Delete map…");
+  await page
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await opened(home);
+  await addressShows(home);
+  expect(await historyIndex()).toBe(start);
+  // Forward reaches the deleted map's entry, and comes back from it.
+  await page.goForward();
+  await page.waitForFunction(
+    (start) =>
+      (history.state as { __TSR_index?: number } | null)?.__TSR_index === start,
+    start,
+  );
+  await addressShows(home);
+  expect(await call("projectId")).toBe(home);
+  // So Back leaves Home at once.
+  await page.goBack();
+  await page.waitForFunction(
+    (home) =>
+      new URLSearchParams(location.hash.split("?")[1] ?? "").get("map") !==
+      home,
+    home,
+  );
+});
+
 function sharedMaps() {
   const recipesId = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
   const homeId = "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b";

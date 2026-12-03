@@ -1227,7 +1227,12 @@ export class ProjectRepository {
   }
 
   // Also registers stored documents whose catalog write was interrupted.
-  async list({ includeClaims = false } = {}): Promise<CatalogEntry[]> {
+  // `includeDeleted`: also maps marked deleted whose data is still here, as
+  // while a delete is under way.
+  async list({
+    includeClaims = false,
+    includeDeleted = false,
+  } = {}): Promise<CatalogEntry[]> {
     this.#assertOpen();
     const stored = await this.#storedProjects();
     const deleted = await this.deleted();
@@ -1249,7 +1254,7 @@ export class ProjectRepository {
           this.#memoryEntries.has(entry.id) ||
           (!this.#volatile.has(entry.id) && (!stored || stored.has(entry.id))),
       )
-      .filter((entry) => !deleted.has(entry.id))
+      .filter((entry) => includeDeleted || !deleted.has(entry.id))
       .filter((entry) => includeClaims || !hiddenByClaim(entry))
       .sort(byName);
   }

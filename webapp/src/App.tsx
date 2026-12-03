@@ -2897,6 +2897,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       : [],
   );
   const searchResults = createMemo(() => searchHits().slice(0, SEARCH_LIMIT));
+  // The highlighted row. Results that leave the list under it (an idea
+  // renamed in another tab) leave the last one highlighted, never none: Enter
+  // keeps what is shown highlighted.
+  const searchShown = () =>
+    Math.max(0, Math.min(searchIndex(), searchResults().length - 1));
   // Moving on from a kept search result retires the way back.
   createEffect(
     on(
@@ -2961,7 +2966,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   );
   // The highlighted result stays in the list's view as the arrows move it.
   createEffect(() => {
-    const index = searchIndex();
+    const index = searchShown();
     if (!searchResults().length) return;
     document
       .getElementById(`search-result-${index}`)
@@ -2970,7 +2975,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Keeps the result highlighted now. The list may have changed under the
   // preview (an idea or a linked map renamed meanwhile), so it is the one
   // shown highlighted that is selected, not the one previewed earlier.
-  function keepSearchResult(index = searchIndex()) {
+  function keepSearchResult(index = searchShown()) {
     const results = searchResults();
     const result = results[Math.min(index, results.length - 1)];
     if (result && selectedId() !== result.id) previewResult(result.id);
@@ -3813,7 +3818,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (!wanted()) return;
       if (!owner) {
         showNotice({ message: MAP_NOT_HERE });
-        return showOpenMap();
+        return leaveDeadEntry();
       }
       if (step) setMapTrail((trail) => [...trail, step]);
       intendAddress(map, "none");
@@ -3829,7 +3834,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (doc().id !== map) {
       // Turned away, as for an edited placeholder: the address shows what is
       // open, unless it has moved on again.
-      if (untrack(addressedMap) === map) showOpenMap();
+      if (untrack(addressedMap) === map) leaveDeadEntry();
       return;
     }
     // The entry's own trail, while this tab still knows each of its steps.
@@ -3843,6 +3848,28 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       (steps.at(-1)?.to ?? map) === map
     )
       setMapTrail(steps);
+  }
+  // Where in the tab's history the open map was last shown, to tell Back
+  // from Forward when an entry turns out to name a map that is gone.
+  let shownIndex: number | undefined;
+  createEffect(() => {
+    if (addressedMap() === doc().id) shownIndex = historyIndex();
+  });
+  function historyIndex() {
+    return (router.history.location.state as { __TSR_index?: number })
+      .__TSR_index;
+  }
+  // Back or Forward reached an entry whose map can't be opened (deleted, or
+  // out of reach): the move goes on past it, as if it weren't there, rather
+  // than leaving a second entry for the open map. Forward thus stays where
+  // it was. Any other address shows the open map instead.
+  function leaveDeadEntry() {
+    const index = historyIndex();
+    const moved =
+      index !== undefined && shownIndex !== undefined ? index - shownIndex : 0;
+    if (moved === 1 || (moved === -1 && router.history.canGoBack()))
+      router.history.back();
+    else showOpenMap();
   }
   // Puts the open map back in the address, in place of the entry there.
   function showOpenMap() {
@@ -4721,12 +4748,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const target = repository;
     const label = truncate(name, 40);
     try {
-      const claim = (await owner.list({ includeClaims: true })).find(
-        (entry) => entry.id === id,
-      )?.claim;
-      // Marked first, so a tab closed while another map opens has still
-      // deleted it.
+      // Marked before anything else is awaited, so a tab closed as soon as
+      // the dialog is gone has still deleted it.
       if (!elsewhere) await owner.markDeleted(id);
+      const claim = (
+        await owner.list({ includeClaims: true, includeDeleted: true })
+      ).find((entry) => entry.id === id)?.claim;
       // A map opened from a map idea goes back the way it came, as Back
       // would: the idea it was opened from is selected again, and the
       // history entry left behind is the deleted map's, not a second copy
@@ -6949,8 +6976,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 aria-label="Search ideas"
                 aria-controls="search-results"
                 aria-activedescendant={
-                  searchResults()[searchIndex()]
-                    ? `search-result-${searchIndex()}`
+                  searchResults()[searchShown()]
+                    ? `search-result-${searchShown()}`
                     : undefined
                 }
                 placeholder={
@@ -6975,8 +7002,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   ) {
                     e.preventDefault();
                     setSearchIndex(
-                      (index) =>
-                        (index + (e.key === "ArrowDown" ? 1 : -1) + count) %
+                      (searchShown() +
+                        (e.key === "ArrowDown" ? 1 : -1) +
+                        count) %
                         count,
                     );
                   }
@@ -7012,7 +7040,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       id={`search-result-${index()}`}
                       role="option"
                       tabIndex={-1}
-                      aria-selected={index() === searchIndex()}
+                      aria-selected={index() === searchShown()}
                       class="search-result"
                       onPointerEnter={() => setSearchIndex(index())}
                       {...press(() => {
@@ -7230,6 +7258,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               <button
                 type="button"
                 class="map-control flex h-9 min-w-0 items-center gap-1.5"
+                // Beside a long current name, it keeps its own (up to about
+                // half the width) rather than shrinking to its arrow.
+                classList={{ "shrink-0 max-w-[55%]": isPhone() }}
                 title={`Back to “${trailName(step())}”, where this map was opened from`}
                 disabled={openMutation.isPending}
                 {...press(trailBack)}

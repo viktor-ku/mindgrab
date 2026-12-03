@@ -238,6 +238,23 @@ test("a backup names its map's id, and older or damaged ids import without one",
     expect(parsed.project.id).toBeUndefined();
     expect(prepareProjectImport(parsed).id).toBeUndefined();
   }
+  // Capitals, as from a hand edit, name the same map, and so do its links.
+  const mapId = crypto.randomUUID();
+  const linked = crypto.randomUUID();
+  const shouted = file([
+    {
+      ...leaf("root"),
+      children: [{ ...leaf("a"), map: linked.toUpperCase() }],
+    },
+  ]);
+  const parsed = parseProjectFile(
+    JSON.stringify({
+      ...shouted,
+      project: { ...shouted.project, id: mapId.toUpperCase() },
+    }),
+  );
+  expect(prepareProjectImport(parsed).id).toBe(mapId);
+  expect(parsed.project.nodes[0].children[0].map).toBe(linked);
 });
 
 test("an outline links map ideas to their maps' share links, or names the maps", () => {

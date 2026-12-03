@@ -167,4 +167,24 @@ describe("mapChoiceDetail", () => {
     expect(mapChoiceDetail(c, [a, b, c])).toBeUndefined();
     expect(mapChoiceDetail(a, [a, c])).toBe("Used in 1 map");
   });
+  test("tells apart twins made within the same minute by their seconds", () => {
+    const a = { ...map("a", "Recipes"), createdAt: "2026-12-01T10:00:05.000Z" };
+    const b = { ...map("b", "Recipes"), createdAt: "2026-12-01T10:00:40.000Z" };
+    const later = {
+      ...map("c", "Pantry"),
+      createdAt: "2026-12-01T10:00:40.000Z",
+    };
+    const detailA = mapChoiceDetail(a, [a, b]);
+    const detailB = mapChoiceDetail(b, [a, b]);
+    expect(detailA).not.toBe(detailB);
+    // Twins a day apart keep the shorter date.
+    const old = {
+      ...map("d", "Recipes"),
+      createdAt: "2026-11-01T10:00:00.000Z",
+    };
+    expect(mapChoiceDetail(old, [old, b])?.length).toBeLessThan(
+      detailB?.length ?? 0,
+    );
+    expect(mapChoiceDetail(later, [a, b, later])).toBeUndefined();
+  });
 });

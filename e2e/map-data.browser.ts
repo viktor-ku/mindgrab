@@ -325,3 +325,33 @@ test("the highlighted search result scrolls into view", async () => {
   });
   expect(inView).toBe(true);
 });
+
+test("when the highlighted search result leaves the list, the last one left is highlighted, and Enter keeps it", async () => {
+  const root = await rootId();
+  await addChild(root, "Recipe Alpha");
+  const bravo = await addChild(root, "Recipe Bravo");
+  const charlie = await addChild(root, "Recipe Charlie");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("ControlOrMeta+f");
+  const field = page.getByRole("searchbox", { name: "Search ideas" });
+  await field.fill("recipe");
+  await field.press("ArrowDown");
+  await field.press("ArrowDown");
+  const highlighted = page
+    .getByRole("listbox", { name: "Search results" })
+    .locator('[role="option"][aria-selected="true"]');
+  expect(await highlighted.textContent()).toContain("Recipe Charlie");
+  // Another device renames the highlighted one out of the results.
+  await call("edit", charlie, 0, "Recipe".length, "Pantry");
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('[aria-label="Search results"] [role="option"]')
+        .length === 2,
+  );
+  expect(await highlighted.textContent()).toContain("Recipe Bravo");
+  await field.press("Enter");
+  await field.waitFor({ state: "detached" });
+  expect(
+    await page.locator("[data-selected=true]").getAttribute("data-node-id"),
+  ).toBe(bravo);
+});

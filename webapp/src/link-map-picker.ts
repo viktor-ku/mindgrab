@@ -87,6 +87,15 @@ const MADE = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
+// For twins made within the same minute, as a backup re-imported at once.
+const MADE_EXACTLY = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "medium",
+});
+const madeAt = (map: LinkMapChoice) =>
+  map.createdAt && !Number.isNaN(Date.parse(map.createdAt))
+    ? new Date(map.createdAt)
+    : undefined;
 
 // The line under a map in the picker: when it was made, if another map
 // shares its name (a copy, or a re-imported backup), and how many maps use it.
@@ -95,14 +104,20 @@ export function mapChoiceDetail(
   maps: readonly LinkMapChoice[],
 ) {
   const name = map.name.trim().toLocaleLowerCase();
-  const twin = maps.some(
+  const twins = maps.filter(
     (other) =>
       other.id !== map.id && other.name.trim().toLocaleLowerCase() === name,
   );
-  const made =
-    twin && map.createdAt && !Number.isNaN(Date.parse(map.createdAt))
-      ? `Made ${MADE.format(new Date(map.createdAt))}`
-      : undefined;
+  const date = madeAt(map);
+  let made: string | undefined;
+  if (twins.length && date) {
+    const label = MADE.format(date);
+    const close = twins.some((twin) => {
+      const other = madeAt(twin);
+      return other && MADE.format(other) === label;
+    });
+    made = `Made ${close ? MADE_EXACTLY.format(date) : label}`;
+  }
   return (
     [made, usedInLabel(map.usedIn)].filter(Boolean).join(" · ") || undefined
   );
