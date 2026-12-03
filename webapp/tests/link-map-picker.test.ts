@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  choosable,
   clipName,
   filterMaps,
   type LinkMapChoice,
@@ -78,6 +79,35 @@ test("no new map when the filter is empty or already names a map", () => {
   );
   expect(
     linkMapRows(MAPS, "Hiring loop ", "link").some((row) => row.kind === "new"),
+  ).toBe(false);
+});
+
+test("typing the open map's name shows it, unchoosable, instead of a new map", () => {
+  const rows = linkMapRows(MAPS, "  HOME ", "link", "Home");
+  expect(rows).toEqual([{ kind: "open", name: "Home" }]);
+  expect(rows.map(choosable)).toEqual([false]);
+  // Other maps that hold the name still follow it, and can be chosen.
+  const more = linkMapRows(
+    [...MAPS, map("Home garden")],
+    "home",
+    "link",
+    "Home",
+  );
+  expect(more.map((row) => row.kind)).toEqual(["open", "map"]);
+  expect(more.map(choosable)).toEqual([false, true]);
+  // Copying says the same.
+  expect(linkMapRows(MAPS, "home", "copy", "Home")).toEqual([
+    { kind: "open", name: "Home" },
+  ]);
+});
+
+test("the open map shows only for its whole name", () => {
+  expect(linkMapRows(MAPS, "hom", "link", "Home")).toEqual([
+    { kind: "new", name: "hom" },
+  ]);
+  expect(linkMapRows(MAPS, "", "link", "Home")).toHaveLength(MAPS.length);
+  expect(
+    linkMapRows(MAPS, "", "link", "").some((row) => row.kind === "open"),
   ).toBe(false);
 });
 

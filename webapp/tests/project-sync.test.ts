@@ -15,6 +15,7 @@ import type {
 } from "../src/project-repository";
 import {
   CloudWorkspace,
+  deleteCloudCopies,
   discoverProjects,
   pendingUpload,
   ProjectSync,
@@ -154,9 +155,18 @@ function repository(id: string) {
   let attempted = false;
   let registered = false;
   let cloud: CloudMarker | undefined;
+  // The marks deleted maps leave, and whether each cloud copy is still to go.
+  const deleted = new Map<string, { cloud: boolean }>();
   return {
     scope: { namespace: "account-1" },
     names: { catalog: `test/${id}` },
+    // What `remove` leaves behind for an account's map.
+    markDeleted: (map: string) => deleted.set(map, { cloud: true }),
+    isDeleted: async (map: string) => deleted.has(map),
+    deleted: async () => new Map(deleted),
+    markCloudDeleted: async (map: string) => {
+      deleted.set(map, { cloud: false });
+    },
     isRegistered: async () => registered,
     cloudAttempted: async () => attempted,
     markCloudAttempted: async () => {
@@ -331,6 +341,40 @@ test("private projects never register or upload, including manual retry", async 
   expect(server.merges).toHaveLength(0);
   expect(server.deletions).toBe(0);
   expect(sync.status.status).toBe("disabled");
+});
+
+test("a map deleted here is not saved again, and its cloud copy is deleted once", async () => {
+  const { doc, root, server, sync, repo } = fixture();
+  editNodeText(doc, root, 0, 0, "Saved ");
+  await sync.syncNow();
+  expect(server.registrations).toBe(1);
+  server.restart();
+  repo.markDeleted(doc.id);
+  // An edit in a tab that still holds the map, and a sync of it.
+  editNodeText(doc, root, 0, 0, "Late ");
+  await sync.syncNow();
+  expect(server.registrations).toBe(1);
+  expect(server.merges).toHaveLength(0);
+  expect(server.reads).toHaveLength(0);
+  const { signal } = new AbortController();
+  const api = server as LoroApi;
+  await deleteCloudCopies(repo as unknown as ProjectRepository, api, signal);
+  await deleteCloudCopies(repo as unknown as ProjectRepository, api, signal);
+  expect(server.deletions).toBe(1);
+  // A listing that still names it brings nothing back.
+  let opened = 0;
+  await discoverProjects(
+    {
+      ...repo,
+      list: async () => [],
+      open: async () => {
+        opened++;
+      },
+    } as unknown as ProjectRepository,
+    server,
+    signal,
+  );
+  expect(opened).toBe(0);
 });
 
 // A map saved once, with the server's counters started over.

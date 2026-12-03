@@ -715,6 +715,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       void queryClient.invalidateQueries({
         queryKey: ["anonymous-claims", deployment],
       });
+      void leaveIfDeleted(source);
     });
     setAnonymousRepo(source);
   }
@@ -1236,6 +1237,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       void queryClient.invalidateQueries({
         queryKey: ["map-choices", owner.names.catalog],
       });
+      void queryClient.invalidateQueries({
+        queryKey: ["map-backlinks", owner.names.catalog],
+      });
+      void leaveIfDeleted(owner);
     });
     void queryClient.invalidateQueries({
       queryKey: catalogKey(owner.names.catalog),
@@ -1526,6 +1531,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     return status && "message" in status ? status.message : "";
   };
   const [saveErrorOpen, setSaveErrorOpen] = createSignal(false);
+  // The dialog that asks before the open map is deleted.
+  const [deleteOpen, setDeleteOpen] = createSignal(false);
   // A retry that turns the dot yellow leaves the details open; a save closes them.
   createEffect(() => {
     if (saveDot().tone !== "error" && saveDot().tone !== "saving")
@@ -2283,6 +2290,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     showShare() ||
     showImage() ||
     saveErrorOpen() ||
+    deleteOpen() ||
     !!linking() ||
     (isPhone() && menuOpen());
   const savingMutation = createMutation(() => ({
@@ -4464,6 +4472,146 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     }
   }
 
+  // Deleting the open map. The dialog asks first, and says how many ideas in
+  // other maps link to it: they show "Map not found" afterwards.
+  const backlinksQuery = createQuery(() => {
+    const owner = activeOwner();
+    const id = doc().id;
+    return {
+      queryKey: ["map-backlinks", owner.names.catalog, id] as const,
+      queryFn: () => countBacklinks(owner, id),
+      enabled: deleteOpen(),
+      staleTime: 0,
+      gcTime: 0,
+      // Nothing to say while they are counted (see keepList).
+      placeholderData: 0,
+    };
+  });
+  const backlinks = () => backlinksQuery.data ?? 0;
+  // Counted as readMapChoices counts the maps that use each map.
+  async function countBacklinks(owner: ProjectRepository, id: string) {
+    const entries = (await owner.list()).filter((entry) => entry.id !== id);
+    const views = await Promise.all(
+      entries.map((entry) => owner.readView(entry.id)),
+    );
+    let count = 0;
+    for (const stored of views)
+      for (const node of stored?.nodes ?? []) if (node.map === id) count++;
+    return count;
+  }
+  // Whether deleting the open map also deletes a cloud copy, and so its
+  // share link.
+  const deletesCloudCopy = () =>
+    activeOwner().scope.namespace !== ANONYMOUS_NAMESPACE && saving().cloud;
+  const deleteMapMutation = createMutation(() => ({
+    mutationKey: ["project", "delete"],
+    mutationFn: performDeleteMap,
+  }));
+  function openDeleteMap() {
+    finishWriting();
+    finishProjectName();
+    setDeleteOpen(true);
+  }
+  function closeDeleteMap() {
+    setDeleteOpen(false);
+    canvas.focus({ preventScroll: true });
+  }
+  function confirmDeleteMap() {
+    setDeleteOpen(false);
+    if (deleteMapMutation.isPending) return;
+    deleteMapMutation.mutate({
+      id: doc().id,
+      owner: activeOwner(),
+      name: view().name(),
+    });
+  }
+  // Another tab deleted the map open here: this tab leaves it too.
+  async function leaveIfDeleted(owner: ProjectRepository) {
+    const id = activeHandle?.id;
+    if (!id || handleRepository !== owner || deleteMapMutation.isPending)
+      return;
+    if (!(await owner.isDeleted(id).catch(() => false))) return;
+    if (activeHandle?.id !== id || deleteMapMutation.isPending) return;
+    deleteMapMutation.mutate({
+      id,
+      owner,
+      name: view().name(),
+      elsewhere: true,
+    });
+  }
+
+  // Deletes a map from this browser and, through the cloud workspace, from
+  // Mindgrab Cloud, which turns off its share link. Another map takes the
+  // screen first, which closes this one: the newest other map, or a new one
+  // when none is left, as on a first visit. `elsewhere`: another tab deleted
+  // it, and this one finishes the job for its own copy.
+  async function performDeleteMap({
+    id,
+    owner,
+    name,
+    elsewhere = false,
+  }: {
+    id: string;
+    owner: ProjectRepository;
+    name: string;
+    elsewhere?: boolean;
+  }) {
+    finishWriting();
+    finishProjectName();
+    setDeleteOpen(false);
+    const target = repository;
+    const label = truncate(name, 40);
+    try {
+      const claim = (await owner.list({ includeClaims: true })).find(
+        (entry) => entry.id === id,
+      )?.claim;
+      if (doc().id === id) {
+        const others = (await target.list())
+          .filter((entry) => entry.id !== id)
+          .sort(newestFirst)
+          .map((entry) => entry.id);
+        const handle = await openFirstReadable(target, others).catch(
+          () => undefined,
+        );
+        if (handle) await activate(handle, target);
+        else {
+          const created = await target.create({
+            name: generateProjectName([]),
+            root: { text: "New idea" },
+          });
+          if (await activateCreated(created, target)) selectFirstIdea();
+        }
+      }
+      if (!owned(owner) || disposed) return;
+      // Still on screen: another map did not open, so nothing is deleted.
+      if (doc().id === id) throw new Error(`Could not delete “${label}”.`);
+      await owner.remove(id);
+      // An anonymous map's copy in the account goes with it.
+      if (claim && owner !== target && claim.ownerId === activeUserId)
+        await target.remove(claim.targetId);
+    } catch (error) {
+      if (!owned(owner) || disposed) return;
+      setStorageMessage(
+        error instanceof Error ? error.message : `Could not delete “${label}”.`,
+      );
+      throw error;
+    }
+    showNotice({
+      message: elsewhere
+        ? `“${label}” was deleted in another tab`
+        : `Deleted “${label}”`,
+    });
+    if (elsewhere || owner.scope.namespace === ANONYMOUS_NAMESPACE) return;
+    try {
+      await cloud?.deleteCloudCopies();
+    } catch {
+      if (owned(owner) && !disposed)
+        showNotice({
+          message: `Deleted “${label}” here. It leaves Mindgrab Cloud once the cloud can be reached.`,
+        });
+    }
+  }
+
   function finishProjectName() {
     const name = projectNameDraft()?.trim();
     setProjectNameDraft(undefined);
@@ -6373,6 +6521,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               >
                 Preferences
               </button>
+              <div class="menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                aria-haspopup="dialog"
+                {...press(() => {
+                  setMenuOpen(false);
+                  openDeleteMap();
+                })}
+              >
+                Delete map…
+              </button>
             </fieldset>
           </div>
         </Show>
@@ -7277,6 +7438,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         initialQuery={pickerQuery()}
         maps={pickerMaps()}
         current={view().map(linking() ?? "")}
+        openName={view().name()}
         onLink={(map, name) => {
           const idea = finishLinking();
           if (idea) linkMap(idea, map, name);
@@ -7842,6 +8004,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             >
               Preferences
             </button>
+            <button
+              type="button"
+              class="menu-item"
+              aria-haspopup="dialog"
+              {...press(fromPanel(openDeleteMap))}
+            >
+              Delete map…
+            </button>
           </fieldset>
           <AccountControls
             inline
@@ -7874,6 +8044,55 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         }
         onRetryCloud={cloudProblem() ? retryCloud : undefined}
       />
+      <Dialog
+        variant="center"
+        size="small"
+        open={deleteOpen()}
+        onClose={closeDeleteMap}
+        title="Delete map?"
+        closeLabel="Close delete map"
+      >
+        <Show when={deleteOpen()}>
+          <div class="flex flex-col gap-2 px-6 pt-4 pb-6 text-sm leading-6 text-stone-600">
+            <p>
+              “{truncate(view().name(), 60)}” will be deleted from this browser
+              <Show when={deletesCloudCopy()}>
+                {" "}
+                and from Mindgrab Cloud, and its share link will stop working
+              </Show>
+              .
+            </p>
+            <Show when={backlinks()}>
+              {(count) => (
+                <p>
+                  {count() === 1
+                    ? "1 idea in another map links"
+                    : `${count()} ideas in other maps link`}{" "}
+                  to it. {count() === 1 ? "It" : "They"} will show “Map not
+                  found”.
+                </p>
+              )}
+            </Show>
+            <div class="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                class="map-control outlined"
+                autofocus
+                {...press(closeDeleteMap)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="primary-button destructive"
+                {...press(confirmDeleteMap)}
+              >
+                Delete map
+              </button>
+            </div>
+          </div>
+        </Show>
+      </Dialog>
     </section>
   );
 }

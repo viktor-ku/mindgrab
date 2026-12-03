@@ -14,6 +14,7 @@ import {
 import { Dialog } from "./Dialog";
 import { PlusIcon, SearchIcon } from "./icons";
 import {
+  choosable,
   clipName,
   type LinkMapChoice,
   type LinkMapMode,
@@ -34,6 +35,8 @@ interface LinkMapPickerProps {
   maps: LinkMapChoice[] | undefined;
   // The map the idea links to already, marked in the list.
   current?: string;
+  // The open map's name. Typed, it lists that map as one that can't be chosen.
+  openName?: string;
   // The picked map, with its name for the notice that says so.
   onLink: (id: string, name: string) => void;
   onCopy: (id: string) => void;
@@ -69,7 +72,7 @@ export function LinkMapPicker(props: LinkMapPickerProps): JSX.Element {
 }
 
 const rowKey = (row: LinkMapRow) =>
-  row.kind === "map" ? `map:${row.map.id}` : "new";
+  row.kind === "map" ? `map:${row.map.id}` : row.kind;
 
 function PickerBody(props: LinkMapPickerProps) {
   let input!: HTMLInputElement;
@@ -87,15 +90,17 @@ function PickerBody(props: LinkMapPickerProps) {
   // would take an Enter meant for a map of that name. A memo, so the key
   // handlers read the rows rather than the query behind `maps`.
   const rows = createMemo(() =>
-    props.maps ? linkMapRows(props.maps, query(), mode()) : [],
+    props.maps ? linkMapRows(props.maps, query(), mode(), props.openName) : [],
   );
+  // The highlighted row, or -1 while there is none to choose: the open map's
+  // row is never highlighted.
   const active = createMemo(() => {
     const list = rows();
     const want =
       chosen() ??
       (props.current && !typed() ? `map:${props.current}` : undefined);
     const at = want ? list.findIndex((row) => rowKey(row) === want) : -1;
-    return at >= 0 ? at : list.length ? 0 : -1;
+    return at >= 0 && choosable(list[at]) ? at : list.findIndex(choosable);
   });
   // Whatever row the highlight lands on is held by its key, so a list read
   // again (a map made or renamed elsewhere, sorting above it) can't move it
@@ -109,7 +114,7 @@ function PickerBody(props: LinkMapPickerProps) {
   });
   const highlight = (at: number) => {
     const row = rows()[at];
-    if (row) setChosen(rowKey(row));
+    if (row && choosable(row)) setChosen(rowKey(row));
   };
   const optionId = (at: number) => `${listId}-${at}`;
 
@@ -128,17 +133,21 @@ function PickerBody(props: LinkMapPickerProps) {
   });
 
   const choose = (row: LinkMapRow | undefined) => {
-    if (!row) return;
+    if (!row || row.kind === "open") return;
     if (row.kind === "new") props.onCreate(row.name);
     else if (mode() === "copy") props.onCopy(row.map.id);
     else props.onLink(row.map.id, row.map.name);
   };
 
+  // Steps over rows that can't be chosen.
   const move = (step: number) => {
-    const count = rows().length;
-    if (!count) return;
-    const next = (Math.max(0, active()) + step + count) % count;
-    highlight(next);
+    const list = rows();
+    const count = list.length;
+    let next = Math.max(0, active());
+    for (let tried = 0; tried < count; tried++) {
+      next = (next + step + count) % count;
+      if (choosable(list[next])) return highlight(next);
+    }
   };
   // The highlighted row stays in view: the one it starts on (the linked map,
   // perhaps far down), one moved to, and one a list read again moved.
@@ -241,10 +250,24 @@ function PickerBody(props: LinkMapPickerProps) {
                 role="option"
                 tabIndex={-1}
                 aria-selected={active() === at()}
+                aria-disabled={!choosable(row) || undefined}
                 onMouseMove={() => highlight(at())}
-                {...press(() => choose(row))}
+                // A row that can't be chosen leaves the keys in the filter.
+                {...press(() => (choosable(row) ? choose(row) : input.focus()))}
               >
                 <Switch>
+                  <Match when={row.kind === "open" && row.name}>
+                    {(name) => (
+                      <span class="link-map-text">
+                        <span class="link-map-name" title={name()}>
+                          “{name()}” · This map is open
+                        </span>
+                        <span class="link-map-detail">
+                          Ideas in it can’t link to it
+                        </span>
+                      </span>
+                    )}
+                  </Match>
                   <Match when={row.kind === "map" && row.map}>
                     {(map) => (
                       <>

@@ -342,6 +342,17 @@
 .primary-button:active:not(:disabled) {
   background: var(--ink-pressed);
 }
+/* An action that can't be taken back, such as deleting a map. */
+.primary-button.destructive {
+  background: var(--bad);
+  color: light-dark(#ffffff, #16181d);
+}
+.primary-button.destructive:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 88%, var(--ink));
+}
+.primary-button.destructive:active:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 76%, var(--ink));
+}
 .primary-button:disabled {
   opacity: 0.6;
   cursor: default;
@@ -2708,6 +2719,12 @@ kbd {
 }
 .link-map-row:active {
   background: var(--accent-soft-hover);
+}
+/* The open map, named by the filter but not one to choose. */
+.link-map-row[aria-disabled="true"] {
+  background: none;
+  color: var(--ink-3);
+  cursor: default;
 }
 .link-map-text {
   display: flex;

@@ -121,6 +121,41 @@ const unavailable = () =>
   new SyncError("Cloud saving is unavailable. Retrying…");
 const fenced = () => new DOMException("Disposed", "AbortError");
 
+// One map's cloud work at a time across tabs: its syncs, and deleting its
+// cloud copy.
+function withCloudLock<T>(
+  repository: ProjectRepository,
+  id: string,
+  signal: AbortSignal,
+  work: () => Promise<T>,
+): Promise<T> {
+  return globalThis.navigator?.locks
+    ? navigator.locks.request(
+        `${repository.names.catalog}/cloud/${id}`,
+        { signal },
+        work,
+      )
+    : work();
+}
+
+// Deletes the cloud copies, share links with them, of the maps deleted on
+// this device. Each waits for a sync of its map that is under way, and a
+// sync waiting behind it finds the map deleted and saves nothing.
+export async function deleteCloudCopies(
+  repository: ProjectRepository,
+  api: LoroApi,
+  signal: AbortSignal,
+) {
+  for (const [id, mark] of await repository.deleted()) {
+    if (!mark.cloud) continue;
+    signal.throwIfAborted();
+    await withCloudLock(repository, id, signal, async () => {
+      await api.remove(id, signal);
+      await repository.markCloudDeleted(id);
+    });
+  }
+}
+
 // One query per project lifetime. Query serializes runs, retries transient
 // failures with backoff, pauses while offline, and refetches on focus,
 // reconnect and a slow poll. Local edits join a running sync, which uploads
@@ -283,13 +318,9 @@ export class ProjectSync {
   }
   async #run(signal: AbortSignal): Promise<null> {
     try {
-      await (globalThis.navigator?.locks
-        ? navigator.locks.request(
-            `${this.repository.names.catalog}/cloud/${this.handle.id}`,
-            { signal },
-            () => this.#sync(signal),
-          )
-        : this.#sync(signal));
+      await withCloudLock(this.repository, this.handle.id, signal, () =>
+        this.#sync(signal),
+      );
     } catch (error) {
       if (signal.aborted || this.#paused) throw error;
       // Opting out fenced this run; the next one deletes the cloud copy.
@@ -315,6 +346,12 @@ export class ProjectSync {
     return null;
   }
   async #sync(signal: AbortSignal) {
+    // A map deleted here, perhaps in another tab, is not saved again: that
+    // would register it anew and bring its cloud copy back.
+    if (await this.repository.isDeleted(this.handle.id)) {
+      this.#setStatus({ status: "disabled" });
+      return;
+    }
     if (!this.handle.saving.cloud) {
       if (
         !this.#deleted &&
@@ -559,6 +596,8 @@ export async function discoverProjects(
   const knownProjects = new Map(
     (await repository.list()).map((entry) => [entry.id, entry]),
   );
+  // A listing read before a map was deleted here still names it.
+  const deleted = await repository.deleted();
   // One map that cannot be stored or read must not hold back the others. The
   // first such failure is handed back for the caller to report afterwards.
   let unreadable: unknown;
@@ -566,8 +605,9 @@ export async function discoverProjects(
     signal.throwIfAborted();
     const known = knownProjects.get(project.projectId);
     if (
-      known &&
-      (project.projectId !== stalled || known.saving?.cloud === false)
+      deleted.has(project.projectId) ||
+      (known &&
+        (project.projectId !== stalled || known.saving?.cloud === false))
     )
       continue;
     try {
@@ -652,9 +692,14 @@ export async function openLatestCloudProject(
       entry,
     ]),
   );
+  const deleted = await repository.deleted();
   const latest = recent.find(({ projectId }) => {
     const entry = known.get(projectId);
-    return entry?.saving?.cloud !== false && !entry?.claimPending;
+    return (
+      entry?.saving?.cloud !== false &&
+      !entry?.claimPending &&
+      !deleted.has(projectId)
+    );
   });
   if (!latest) return null;
   const handle = await importCloudProject(
@@ -751,10 +796,18 @@ export class CloudWorkspace {
     if (this.#authPaused || this.#abort.signal.aborted) return;
     void this.#observer.refetch({ cancelRefetch: false });
   }
+  // Deletes the cloud copies of maps just deleted here now, rather than with
+  // the next pass, which retries any that fail.
+  async deleteCloudCopies() {
+    if (this.#authPaused || this.#abort.signal.aborted) return;
+    await deleteCloudCopies(this.repository, this.api, this.#abort.signal);
+  }
   async #refresh(): Promise<null> {
     if (this.#abort.signal.aborted || this.#authPaused) return null;
     const signal = this.#abort.signal;
     try {
+      // First, so a listing below no longer names them.
+      await deleteCloudCopies(this.repository, this.api, signal);
       // One unreadable map must not hold back the uploads of the others; it
       // still fails the pass afterwards, so the pass is retried.
       const active = this.#active;
