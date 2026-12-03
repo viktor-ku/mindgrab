@@ -154,8 +154,8 @@ async function listedMaps(on = page) {
     );
   await on.keyboard.press("Escape");
   await list.waitFor({ state: "hidden" });
-  // Each label is the name, then the id's start.
-  return labels.map((label) => label.replace(/ · [0-9a-f]{8}$/, ""));
+  // Each label is the name, what the row says under it, then the id's start.
+  return labels.map((label) => label.replace(/ · .* · [0-9a-f]{8}$/, ""));
 }
 async function openMap(id: string, on = page) {
   await on.getByRole("button", { name: "Project menu" }).click();
