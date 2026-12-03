@@ -320,7 +320,7 @@ export function ShareDialog(props: {
                 <p>
                   This map links {count() === 1 ? "a map" : `${count()} maps`}{" "}
                   that {count() === 1 ? "isn’t" : "aren’t"} shared (
-                  {listNames(unshared().names)}). Viewers will see{" "}
+                  {quoteNames(unshared().names)}). Viewers will see{" "}
                   {count() === 1 ? "it" : "them"} as private.
                 </p>
                 <Show when={unshared().kept.length}>
@@ -433,7 +433,8 @@ export function listNames(names: readonly string[], shown = 3, quoted = false) {
     const label = truncate(name.trim(), 40) || "Untitled map";
     return quoted ? `“${label}”` : label;
   });
-  if (labels.length <= shown)
+  // "and 1 more" would take the room of the one name it hides.
+  if (labels.length <= shown + 1)
     return labels.length < 2
       ? (labels[0] ?? "")
       : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;

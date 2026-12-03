@@ -12,7 +12,11 @@ import {
 } from "solid-js";
 import { makeEventListener } from "@solid-primitives/event-listener";
 import { debounce } from "@solid-primitives/scheduled";
-import { createQueries, createQuery } from "@tanstack/solid-query";
+import {
+  createMutation,
+  createQueries,
+  createQuery,
+} from "@tanstack/solid-query";
 import { type HistoryState, useRouter } from "@tanstack/solid-router";
 import { QUICK_RETRIES, queryClient, saveRetryDelay } from "./query-client";
 import { Node } from "./App";
@@ -566,25 +570,34 @@ export function SharedProject(props: { token: string }) {
   // The linked map is read before its page opens, so it shows at once
   // rather than after an empty frame; one that can't be read opens to say
   // why.
-  // The map asked for last, which an earlier, slower read gives way to.
-  let opening: string | undefined;
-  function openShared(map: SharedMap) {
-    if (map.token === props.token) return;
-    const here = router.history.location;
-    opening = map.token;
-    void queryClient
-      .prefetchQuery({
+  const openMutation = createMutation(() => ({
+    mutationKey: ["shared-open", props.token],
+    mutationFn: (map: SharedMap) =>
+      queryClient.prefetchQuery({
         queryKey: ["shared-project", map.token],
         queryFn: ({ signal }) => fetchSharedProject(map.token, signal),
         staleTime: 5000,
         gcTime: 5 * 60_000,
-      })
-      .then(() => {
-        // Moved on meanwhile (Back, another map): this open is stale.
+      }),
+  }));
+  // The map being read to open, which its Open button shows.
+  const openingMap = () =>
+    openMutation.isPending ? openMutation.variables?.token : undefined;
+  function openShared(map: SharedMap) {
+    if (map.token === props.token) return;
+    const here = router.history.location;
+    const idea = selectedId();
+    openMutation.mutate(map, {
+      // Only the open asked for last gets here: an earlier, slower read
+      // gives way to it.
+      onSuccess: () => {
+        // Moved on meanwhile (Back, another map, another idea): this open
+        // is stale.
         if (router.history.location.href !== here.href) return;
-        if (opening !== map.token) return;
+        if (selectedId() !== idea) return;
         go(map, here);
-      });
+      },
+    });
   }
   function go(map: SharedMap, here: typeof router.history.location) {
     router.history.replace(here.href, {
@@ -1016,11 +1029,20 @@ export function SharedProject(props: { token: string }) {
                   type="button"
                   class="map-control inline-flex shrink-0 items-center gap-1.5"
                   title={`Open “${map().name?.trim() || "this map"}” (${MOD_LABEL}Enter)`}
+                  aria-busy={openingMap() === map().token}
                   {...press(() => openShared(map()))}
                 >
-                  <OpenMapIcon class="size-4" />
+                  <OpenMapIcon
+                    class={
+                      openingMap() === map().token
+                        ? "size-4 animate-pulse"
+                        : "size-4"
+                    }
+                  />
                   {/* A phone keeps the room for the map's name. */}
-                  <span class="max-sm:sr-only">Open map</span>
+                  <span class="max-sm:sr-only">
+                    {openingMap() === map().token ? "Opening…" : "Open map"}
+                  </span>
                 </button>
               )}
             </Show>

@@ -3798,6 +3798,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     // whole map it returns to.
     anchor?: LayoutAnchor;
     focusReturnAnchor?: LayoutAnchor;
+    // The view of the map it led to, as Back left it, for Forward to take
+    // the step again into.
+    ahead?: { view: ViewSnapshot; anchor?: LayoutAnchor };
   }
   const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
   // Every step this tab has taken, for the history entries that name them.
@@ -3924,6 +3927,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       } finally {
         dropIntent(map);
       }
+      // Forward shows the map as Back left it.
+      const left = step && ahead?.ahead;
+      if (left && doc().id === map) {
+        setLayoutAnchor(left.anchor);
+        restoreView(left.view);
+      }
     }
     if (doc().id !== map) {
       // Turned away, as for an edited placeholder: the address shows what is
@@ -4042,25 +4051,42 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     })();
   }
   // The notice Back left on passing a deleted map, for the open it goes on to.
-  let passedDeleted: { message: string; at: number } | undefined;
+  let passedDeleted:
+    | { names: string[]; message: string; at: number }
+    | undefined;
   // The map a trail step leads back to was deleted, here or in another tab:
   // there is no way back along the trail, and it says so.
-  // `history`: reached by Back, which then goes on past its entry, so the
-  // notice only says it was deleted.
+  // `history`: reached by Back, which goes on past its entry along the rest
+  // of the trail, so only its step is dropped and the notice only says it
+  // was deleted.
   async function trailGone(step: MapTrailStep, history = false) {
     if (!(await step.owner.isDeleted(step.from).catch(() => false)))
       return false;
     if (mapTrail().at(-1) === step) {
-      setMapTrail([]);
       const name = `“${truncate(trailName(step), 40)}”`;
-      const message = history
-        ? `${name} was deleted`
-        : `${name} was deleted, so there is no way back to it`;
-      showNotice({ message });
-      // Back goes on to an earlier map, whose open keeps this said.
-      if (history) passedDeleted = { message, at: Date.now() };
+      if (history) {
+        // Back goes on past it, along the rest of the trail, to an earlier
+        // map, whose open keeps this said.
+        setMapTrail((trail) => trail.slice(0, -1));
+        const recent =
+          passedDeleted && Date.now() - passedDeleted.at < 5000
+            ? passedDeleted.names
+            : [];
+        const names = [...recent, name];
+        const message =
+          names.length === 1
+            ? `${name} was deleted`
+            : `${names.slice(0, -1).join(", ")} and ${name} were deleted`;
+        passedDeleted = { names, message, at: Date.now() };
+        showNotice({ message });
+        return true;
+      }
+      setMapTrail([]);
+      showNotice({
+        message: `${name} was deleted, so there is no way back to it`,
+      });
       // The trail's button, which had the keys, is gone.
-      if (!history) canvas.focus({ preventScroll: true });
+      canvas.focus({ preventScroll: true });
     }
     return true;
   }
@@ -4069,6 +4095,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (!step || openMutation.isPending) return;
     if (await trailGone(step, address === "none")) return;
     if (mapTrail().at(-1) !== step || openMutation.isPending) return;
+    // The map being left keeps its view for Forward, unless a branch is in
+    // focus, whose view belongs to the focus.
+    if (doc().id === step.to && !focusId())
+      trailSteps.set(step.key, {
+        ...step,
+        ahead: { view: snapshotView(), anchor: layoutAnchor() },
+      });
     // The step stays until its map is open, so a failed open can be tried
     // again; the trail drops it once the map it led to is left.
     intendAddress(step.from, address);
@@ -4091,7 +4124,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     restoreView(step.view, false);
     if (!details().has(step.idea)) {
       showNotice({
-        message: `The idea you opened “${truncate(step.toName, 30)}” from is gone`,
+        message: `The idea that opened “${truncate(step.toName, 30)}” is gone`,
       });
       return;
     }
@@ -4351,7 +4384,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     on(
       () => doc().id,
       () => {
-        if (untrack(linking)) untrack(finishLinking);
+        if (!untrack(linking)) return;
+        untrack(finishLinking);
+        // The dialog hands focus back as it goes, to a control the map
+        // switch may have taken away: the map keeps the keys then.
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body)
+            canvas.focus({ preventScroll: true });
+        });
       },
       { defer: true },
     ),

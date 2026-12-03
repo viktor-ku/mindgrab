@@ -681,6 +681,77 @@ test("Back past a deleted map to an earlier one keeps saying it was deleted", as
   await notice("“Home” was deleted. Opened “Fallback”").waitFor();
 });
 
+test("Back past a map deleted along the trail comes back to the earlier map as it was left", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  const pantryIdea = await addChild(await rootId(), "Pantry");
+  await node(pantryIdea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await page
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Pantry");
+  await picker()
+    .getByRole("option", { name: /^New map “Pantry”/ })
+    .click();
+  await page.waitForSelector(
+    `[data-node-id="${pantryIdea}"][data-map-link="ready"]`,
+  );
+  await node(pantryIdea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    recipes,
+  );
+  await ready();
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${recipes}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction(
+    (id) => window.harness.projectId() === id,
+    recipes,
+  );
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    recipes,
+  );
+  await other.close();
+
+  await page.goBack();
+  await opened(home);
+  await notice("“Recipes” was deleted. Opened “Home”").waitFor();
+  await selectedIs(idea);
+});
+
+test("Forward shows a map as Back left it", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  const soups = (await call("content")).nodes.find(
+    (entry) => entry.text === "Soups",
+  )?.id as string;
+  await node(soups).click();
+  await selectedIs(soups);
+  await page.goBack();
+  await opened(home);
+  await selectedIs(idea);
+  await page.goForward();
+  await opened(recipes);
+  await selectedIs(soups);
+});
+
 test("one Back passes every deleted map in a row", async () => {
   const { home } = await twoMaps();
   const b = await newMap("Bravo");
