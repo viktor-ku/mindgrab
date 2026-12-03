@@ -876,7 +876,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         onKept: (name, kept) => {
           if (repository !== owner || disposed) return;
           showNotice({
-            message: `Changes to “${truncate(name, 30)}”, deleted on another device, are in a copy, “${truncate(kept.name, 40)}”.`,
+            message: `Changes to “${truncate(name, 30)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
           });
         },
         // A new name being typed is a change, kept with the map's copy.
@@ -2277,11 +2277,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     setNotice({ ...next, revision: historyCount });
     hideNotice();
   }
+  // An edit makes a notice's action (Undo, Redo) stale, so that notice goes.
+  // One that only says what happened stays its time: it may tell why the
+  // map changed under the keys, as a map deleted elsewhere does.
   createEffect(
     on(
       historyRevision,
       () => {
-        if (notice() && notice()?.revision !== historyCount)
+        const current = notice();
+        if (current?.action && current.revision !== historyCount)
           setNotice(undefined);
       },
       { defer: true },
@@ -4409,6 +4413,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       () => {
         if (!untrack(linking)) return;
         untrack(finishLinking);
+        // Keys typed for the picker as it went (Enter above all) are not
+        // taken by the map that replaced it.
+        pickerClosedAt = performance.now();
         // The dialog hands focus back as it goes, to a control the map
         // switch may have taken away: the map keeps the keys then.
         requestAnimationFrame(() => {
@@ -4984,6 +4991,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // device deleted it, and this one finishes the job for its own copy.
   // `kept`: the map this device kept of it, with the changes made here that
   // the cloud never got; it takes the screen, with anything typed since.
+  // A kept copy's name, shortened before its "(kept from this device)",
+  // which says what it is.
+  function keptLabel(name: string) {
+    const suffix = " (kept from this device)";
+    return name.endsWith(suffix)
+      ? `${truncate(name.slice(0, -suffix.length), 30)}${suffix}`
+      : truncate(name, 40);
+  }
+
   async function performDeleteMap({
     id,
     owner,
@@ -5109,7 +5125,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     showNotice({
       message:
         elsewhere === "device"
-          ? `“${label}” was deleted on another device${keptName ? `. Your changes are in a copy, “${truncate(keptName, 40)}”.` : ""}`
+          ? `“${label}” was deleted on another device${keptName ? `. Your changes are in a copy, “${keptLabel(keptName)}”.` : ""}`
           : elsewhere
             ? `“${label}” was deleted in another tab`
             : `Deleted “${label}”`,

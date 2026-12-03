@@ -349,6 +349,8 @@ export async function claimAnonymousProjects(
           continue;
         }
         const target = await destination.open(targetId, { remember: false });
+        // Set when the cloud refuses this id: the copy under it goes.
+        let refused = false;
         try {
           signal.throwIfAborted();
           target.doc.merge(original.doc.snapshot(), ORIGIN.import);
@@ -387,6 +389,7 @@ export async function claimAnonymousProjects(
                 error instanceof SyncError &&
                 error.code === "project_id_conflict"
               ) {
+                refused = true;
                 marker = await source.rerouteClaim(entry.id, ownerId, targetId);
                 if (!marker || marker.ownerId !== ownerId) return;
                 continue;
@@ -410,6 +413,10 @@ export async function claimAnonymousProjects(
           return;
         } finally {
           await target.close();
+          if (refused)
+            await destination
+              .abandonClaim(targetId, claimSource)
+              .catch(() => {});
         }
       }
       throw new Error(

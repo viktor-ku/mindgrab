@@ -1584,6 +1584,20 @@ export class ProjectRepository {
     return entry?.claimSource === source;
   }
 
+  // A claimed copy whose id the cloud refused: its reservation and what was
+  // written under it go, so nothing here takes that id for a map, such as
+  // an import deciding whether links to it lead elsewhere.
+  async abandonClaim(id: string, source: string) {
+    this.#assertOpen();
+    const entry = await this.#catalog.get(id);
+    if (!entry?.claimPending || entry.claimSource !== source) return;
+    await this.#catalog.remove(id);
+    this.#announce();
+    await deleteDatabase(this.names.project(id), this.#timeoutMs).catch(
+      () => {},
+    );
+  }
+
   async releaseClaim(id: string) {
     this.#assertOpen();
     const { written } = await this.#catalog.update(id, (entry) =>

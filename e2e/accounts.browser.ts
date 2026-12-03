@@ -849,6 +849,25 @@ test("linked backups whose ids are taken elsewhere stay linked, whichever is imp
   expect(cloudLink(alpha)).toBe(moved);
 });
 
+test("a claimed copy turned away from its id leaves nothing behind, so linked backups imported later still link", async () => {
+  const beta = crypto.randomUUID();
+  takenElsewhere(beta);
+  // Signed out, Beta's backup keeps its id; the claim at sign-in can't.
+  expect(await upload(backup(beta, "Beta"), false)).toBe(beta);
+  await login();
+  await claimed(beta);
+  const alpha = await upload(backup(crypto.randomUUID(), "Alpha", beta));
+  const moved = await upload(backup(beta, "Beta"));
+  expect(moved).not.toBe(beta);
+  await openAccountMap(alpha);
+  await page.locator('[data-map-link="ready"]').waitFor();
+  expect(await page.locator(".map-idea-subtitle").textContent()).toBe("Beta");
+  await eventually(
+    async () => cloudLink(alpha) === moved,
+    "Alpha's link to follow the imported Beta",
+  );
+});
+
 test("linked backups imported again after their copies were deleted link to the new copies", async () => {
   await login();
   const beta = crypto.randomUUID();
