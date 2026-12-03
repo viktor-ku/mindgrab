@@ -1208,3 +1208,28 @@ test("the share dialog checks its link without taking the map out of the page", 
     await share.evaluate((element) => element === document.activeElement),
   ).toBe(true);
 });
+
+test("letters typed at once after choosing a map in the picker all reach the idea", async () => {
+  await rename("Recipes");
+  const recipes = await call("id");
+  await projectMenu("New map");
+  await eventually(async () => (await call("id")) !== recipes, "a new map");
+  await rename("Home");
+  const editor = page.getByRole("textbox", { name: "Node text" });
+  for (let round = 0; round < 4; round++) {
+    await page.locator("[data-node-id]").first().click();
+    await page.keyboard.press("Alt+l");
+    const picker = page.getByRole("dialog", { name: "Choose a map" });
+    await picker.waitFor();
+    await page.keyboard.type("Recipes");
+    await picker.getByRole("option", { name: /^Recipes/ }).waitFor();
+    await page.keyboard.press("Enter");
+    // Typing on the chosen idea writes in it, from the first letter, also
+    // once the picker has reported its close.
+    await page.keyboard.type(`Linky ${round}`);
+    await Bun.sleep(100);
+    expect(await editor.inputValue()).toBe(`Linky ${round}`);
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "hidden" });
+  }
+});

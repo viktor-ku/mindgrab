@@ -4134,6 +4134,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   let pickerClosedAt = Number.NEGATIVE_INFINITY;
   function finishLinking() {
     const idea = linking();
+    // The picker reports its close a moment after it closed. By then the
+    // keys may be writing in an idea, which must keep them.
+    if (!idea) return;
     setLinking(undefined);
     if (enterDown) {
       pickerKeyHeld = true;
