@@ -31,6 +31,11 @@ impl ApiError {
     pub fn missing() -> Self {
         Self::new(StatusCode::NOT_FOUND, "project_not_found")
     }
+    /// The account deleted this map. Its ID stays the account's, so devices
+    /// that still keep the map can tell it was deleted from one never known.
+    pub fn deleted() -> Self {
+        Self::new(StatusCode::NOT_FOUND, "project_deleted")
+    }
     /// The account would keep more maps or bytes in the cloud than its quota
     /// allows. Deleting cloud maps makes room.
     pub fn quota_exceeded() -> Self {

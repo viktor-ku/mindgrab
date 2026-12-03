@@ -190,6 +190,12 @@ import {
   flagLateEdits,
   waitingToCopy,
 } from "./anonymous-claims";
+import {
+  importedHere,
+  importReroutes,
+  relinkContent,
+  relinkImported,
+} from "./import-reroutes";
 import { LoroApi, SyncError } from "./loro-api";
 import type {
   DropTarget,
@@ -4153,6 +4159,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   let pickerClosedAt = Number.NEGATIVE_INFINITY;
   function finishLinking() {
     const idea = linking();
+    // The picker reports its close a moment after it closed. By then the
+    // keys may be writing in an idea, which must keep them.
+    if (!idea) return;
     setLinking(undefined);
     if (enterDown) {
       pickerKeyHeld = true;
@@ -4673,36 +4682,38 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       name: view().name(),
     });
   }
-  // Another tab deleted the map open here: this tab leaves it too.
+  // Another tab, or another device, deleted the map open here: this tab
+  // leaves it too.
   async function leaveIfDeleted(owner: ProjectRepository) {
     const id = activeHandle?.id;
     if (!id || handleRepository !== owner || deleteMapMutation.isPending)
       return;
-    if (!(await owner.isDeleted(id).catch(() => false))) return;
+    const mark = (await owner.deleted().catch(() => undefined))?.get(id);
+    if (!mark) return;
     if (activeHandle?.id !== id || deleteMapMutation.isPending) return;
     deleteMapMutation.mutate({
       id,
       owner,
       name: view().name(),
-      elsewhere: true,
+      elsewhere: mark.elsewhere ? "device" : "tab",
     });
   }
 
   // Deletes a map from this browser and, through the cloud workspace, from
   // Mindgrab Cloud, which turns off its share link. Another map takes the
   // screen first, which closes this one: the newest other map, or a new one
-  // when none is left, as on a first visit. `elsewhere`: another tab deleted
-  // it, and this one finishes the job for its own copy.
+  // when none is left, as on a first visit. `elsewhere`: another tab or
+  // device deleted it, and this one finishes the job for its own copy.
   async function performDeleteMap({
     id,
     owner,
     name,
-    elsewhere = false,
+    elsewhere,
   }: {
     id: string;
     owner: ProjectRepository;
     name: string;
-    elsewhere?: boolean;
+    elsewhere?: "tab" | "device";
   }) {
     finishWriting();
     finishProjectName();
@@ -4769,9 +4780,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       throw error;
     }
     showNotice({
-      message: elsewhere
-        ? `“${label}” was deleted in another tab`
-        : `Deleted “${label}”`,
+      message:
+        elsewhere === "device"
+          ? `“${label}” was deleted on another device`
+          : elsewhere
+            ? `“${label}” was deleted in another tab`
+            : `Deleted “${label}”`,
     });
     if (elsewhere || owner.scope.namespace === ANONYMOUS_NAMESPACE) return;
     try {
@@ -5010,27 +5024,43 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         await adoptDraft(owner);
         if (owner !== repository || disposed) return;
       }
+      // A backup of a map that is here imports as a copy, whose links
+      // still lead where the map's do.
+      const here = !!id && (await importedHere(owner, id));
       const kept = await importId(owner, id);
       if (owner !== repository || disposed) {
         await kept?.release?.();
         return;
       }
+      // Its links follow the maps imported earlier under new ids.
       const handle = await owner
-        .importContent(content, kept?.id)
+        .importContent(
+          relinkContent(content, await importReroutes(owner)),
+          kept?.id,
+        )
         .catch(async (error: unknown) => {
           await kept?.release?.();
           throw error;
         });
       // A map that took its registered id records it; one that could not
-      // gives it back. Unrecorded, its sync registers it again, harmlessly.
+      // gives it back, unless another tab's import took it meanwhile.
+      // Unrecorded, its sync registers it again, harmlessly.
       if (kept?.release) {
-        if (handle.id !== kept.id) await kept.release();
-        else
+        if (handle.id !== kept.id) {
+          if (!(await owner.hasProject(kept.id))) await kept.release();
+        } else
           await owner
             .markCloudAttempted(handle.id)
             .then(() => owner.markRegistered(handle.id))
             .catch(() => {});
       }
+      // Its id was taken elsewhere, so it took a fresh one: links to the old
+      // one, from the maps here and those imported later, lead to it.
+      if (id && !here && handle.id !== id && !(await owner.hasProject(id)))
+        await owner
+          .markImportedAs(id, handle.id)
+          .then(async () => relinkImported(owner, await importReroutes(owner)))
+          .catch(() => {});
       if (owner !== repository || disposed) {
         await handle.close();
         return;

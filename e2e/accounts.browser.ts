@@ -17,7 +17,7 @@ import type { User } from "../webapp/src/auth-session";
 import { openProjectDocument } from "../webapp/src/project-document";
 import { PROJECT_FILE_VERSION } from "../webapp/src/project-import-export";
 import type { AccountHarness } from "./accounts-harness";
-import { preferenceKey } from "../webapp/src/preferences";
+import { preferenceKey, preferenceRow } from "../webapp/src/preferences";
 import type {
   PreferenceRow,
   PreferenceTarget,
@@ -74,6 +74,19 @@ class Backend {
     return String(this.revisions.get(id) ?? 0);
   }
   registrations: string[] = [];
+  // The account that deleted each deleted map, whose id stays its own.
+  deleted = new Map<string, number>();
+  // Each map's cloud copy deleted, with the account's preferences then.
+  deletions: { projectId: string; preferences: PreferenceRow[] }[] = [];
+  // Deletes a map's cloud copy, as the account's other device does.
+  deleteElsewhere(projectId: string) {
+    const record = this.projects.get(projectId);
+    if (!record) throw new Error("No such map in the cloud.");
+    this.projects.delete(projectId);
+    this.deleted.set(projectId, record.ownerId);
+    this.advance(projectId);
+    record.doc.destroy();
+  }
   // Each account's preferences, by scope, map and name.
   preferences = new Map<number, Map<string, PreferenceRow>>();
   preferencesOf(ownerId: number) {
@@ -132,9 +145,12 @@ class Backend {
       let record = this.projects.get(projectId);
       if (record && record.ownerId !== owner.id)
         return error(409, "project_id_conflict");
+      if (!record && (this.deleted.get(projectId) ?? owner.id) !== owner.id)
+        return error(409, "project_id_conflict");
       if (!record) {
         record = { ownerId: owner.id, doc: openProjectDocument(projectId) };
         this.projects.set(projectId, record);
+        this.deleted.delete(projectId);
       }
       this.registrations.push(projectId);
       await this.registerGate?.promise;
@@ -180,7 +196,12 @@ class Backend {
       const { projectId } = request.postDataJSON();
       if (this.projects.get(projectId)?.ownerId === owner.id) {
         this.projects.delete(projectId);
+        this.deleted.set(projectId, owner.id);
         this.advance(projectId);
+        this.deletions.push({
+          projectId,
+          preferences: [...this.preferencesOf(owner.id).values()],
+        });
       }
       return route.fulfill({ json: { deleted: true } });
     }
@@ -199,7 +220,12 @@ class Backend {
         : request.postDataJSON();
     const record = this.projects.get(id);
     if (!record || record.ownerId !== owner.id)
-      return error(404, "project_not_found");
+      return error(
+        404,
+        this.deleted.get(id) === owner.id
+          ? "project_deleted"
+          : "project_not_found",
+      );
     // Like the server, but simpler: a read finds the map unchanged or sends
     // all of it, never only the difference, and a save gets a receipt.
     const revision = () => this.revision(id);
@@ -673,47 +699,61 @@ test("a map copied to a new UUID keeps the links to it from the other copies", a
   await expectSilence();
 });
 
+// A backup of the map `id`, whose one idea links to the map `link`.
+const backup = (id: string, name = "Imported", link?: string) =>
+  JSON.stringify({
+    format: "mindgrab-project",
+    version: PROJECT_FILE_VERSION,
+    project: {
+      id,
+      name,
+      nodes: [
+        {
+          id: "root",
+          text: "Root",
+          color: "slate",
+          children: [],
+          ...(link && { map: link }),
+        },
+      ],
+    },
+  });
+// Imports a backup, which opens, and gives its map's id.
+async function upload(json: string) {
+  await page.evaluate(() =>
+    Object.defineProperty(window, "showOpenFilePicker", {
+      value: undefined,
+      configurable: true,
+    }),
+  );
+  const previous = await call("id");
+  const chooser = page.waitForEvent("filechooser");
+  await projectMenu("Import backup");
+  await (await chooser).setFiles({
+    name: "map.mindgrab.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(json),
+  });
+  await eventually(async () => (await call("id")) !== previous, "import");
+  await cloudSaved();
+  return call("id");
+}
+// Another account's map with this id.
+function takenElsewhere(id: string) {
+  backend.projects.set(id, { ownerId: B.id, doc: openProjectDocument(id) });
+}
+const cloudLink = (id: string) =>
+  backend.projects.get(id)?.doc.view().nodes[0]?.map;
+
 test("an imported backup keeps its map's id in the account, unless another account owns it", async () => {
   await login();
-  const backup = (id: string) =>
-    JSON.stringify({
-      format: "mindgrab-project",
-      version: PROJECT_FILE_VERSION,
-      project: {
-        id,
-        name: "Imported",
-        nodes: [{ id: "root", text: "Root", color: "slate", children: [] }],
-      },
-    });
-  const upload = async (json: string) => {
-    await page.evaluate(() =>
-      Object.defineProperty(window, "showOpenFilePicker", {
-        value: undefined,
-        configurable: true,
-      }),
-    );
-    const previous = await call("id");
-    const chooser = page.waitForEvent("filechooser");
-    await projectMenu("Import backup");
-    await (await chooser).setFiles({
-      name: "map.mindgrab.json",
-      mimeType: "application/json",
-      buffer: Buffer.from(json),
-    });
-    await eventually(async () => (await call("id")) !== previous, "import");
-    await cloudSaved();
-    return call("id");
-  };
   const free = crypto.randomUUID();
   expect(await upload(backup(free))).toBe(free);
   expect(backend.projects.get(free)?.ownerId).toBe(A.id);
   // Another account's id gives way before the copy is stored, so the copy
   // saves to the cloud under its own.
   const taken = crypto.randomUUID();
-  backend.projects.set(taken, {
-    ownerId: B.id,
-    doc: openProjectDocument(taken),
-  });
+  takenElsewhere(taken);
   const copy = await upload(backup(taken));
   expect(copy).not.toBe(taken);
   expect(backend.projects.get(taken)?.ownerId).toBe(B.id);
@@ -730,6 +770,162 @@ test("an imported backup keeps its map's id in the account, unless another accou
         !text.startsWith("Saved locally") && !text.startsWith("Imported"),
     ),
   ).toEqual([]);
+});
+
+test("linked backups whose ids are taken elsewhere stay linked, whichever is imported first", async () => {
+  await login();
+  const linked = async () => {
+    await page.locator('[data-map-link="ready"]').waitFor();
+    expect(await page.locator(".map-idea-subtitle").textContent()).toBe("Beta");
+  };
+  // Alpha first: its link leads nowhere until Beta arrives under a new id.
+  let beta = crypto.randomUUID();
+  takenElsewhere(beta);
+  let alpha = await upload(backup(crypto.randomUUID(), "Alpha", beta));
+  await page.locator('[data-map-link="missing"]').waitFor();
+  let moved = await upload(backup(beta, "Beta"));
+  expect(moved).not.toBe(beta);
+  await openAccountMap(alpha);
+  await linked();
+  await eventually(
+    async () => cloudLink(alpha) === moved,
+    "Alpha's new link to reach the cloud",
+  );
+  // Beta imported again is a copy: links keep leading to the first.
+  const again = await upload(backup(beta, "Beta"));
+  expect(again).not.toBe(moved);
+  const copy = await upload(backup(alpha, "Alpha", beta));
+  expect(copy).not.toBe(alpha);
+  await linked();
+  expect(cloudLink(copy)).toBe(moved);
+  expect(cloudLink(alpha)).toBe(moved);
+
+  // Beta first: Alpha's link follows it as Alpha comes in.
+  beta = crypto.randomUUID();
+  takenElsewhere(beta);
+  moved = await upload(backup(beta, "Beta"));
+  expect(moved).not.toBe(beta);
+  alpha = await upload(backup(crypto.randomUUID(), "Alpha", beta));
+  await linked();
+  expect(cloudLink(alpha)).toBe(moved);
+});
+
+// "Recipes" and "Home", whose first idea links to Recipes, both saved to the
+// cloud, with Home open.
+async function linkedMaps() {
+  await login();
+  await rename("Recipes");
+  const recipes = await call("id");
+  await cloudSaved();
+  await projectMenu("New map");
+  await eventually(async () => (await call("id")) !== recipes, "a new map");
+  await rename("Home");
+  const home = await call("id");
+  await page.locator("[data-node-id]").first().click();
+  await page.keyboard.press("Alt+l");
+  const picker = page.getByRole("dialog", { name: "Choose a map" });
+  await picker
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Recipes");
+  await picker.getByRole("option", { name: /^Recipes/ }).click();
+  await page.locator('[data-map-link="ready"]').waitFor();
+  await eventually(
+    async () =>
+      backend.projects
+        .get(home)
+        ?.doc.view()
+        .nodes.some((node) => node.map === recipes) ?? false,
+    "the link to reach the cloud",
+  );
+  await cloudSaved();
+  return { recipes, home };
+}
+const accountMapIds = async () =>
+  (await call("catalog", "account-1")).map((entry) => entry.id);
+async function openAccountMap(id: string) {
+  await projectMenu("Open map");
+  await page
+    .getByRole("menuitem", { name: new RegExp(` · ${id.slice(0, 8)}$`) })
+    .click();
+  await eventually(async () => (await call("id")) === id, "the map to open");
+  await ready();
+}
+
+test("a map deleted on another device leaves this one, and the ideas that link to it show “Map not found”", async () => {
+  const { recipes, home } = await linkedMaps();
+  backend.deleteElsewhere(recipes);
+  await refreshAccount();
+  await page.locator('[data-map-link="missing"]').waitFor();
+  expect(await page.locator(".map-idea-subtitle").textContent()).toBe(
+    "Map not found",
+  );
+  expect(await accountMapIds()).toEqual([home]);
+  expect(await call("id")).toBe(home);
+  // Nothing brings it back, here or in the cloud.
+  await page.reload();
+  await ready();
+  await refreshAccount();
+  await cloudSaved();
+  expect(await accountMapIds()).toEqual([home]);
+  expect(backend.projects.has(recipes)).toBe(false);
+  expect(backend.registrations.filter((id) => id === recipes)).toHaveLength(1);
+});
+
+test("a map deleted on another device while it is open here makes way for another, and says why", async () => {
+  const { recipes, home } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  backend.deleteElsewhere(recipes);
+  await refreshAccount();
+  await page
+    .locator(".notice")
+    .getByText("“Recipes” was deleted on another device", { exact: true })
+    .waitFor();
+  await eventually(async () => (await call("id")) === home, "Home to open");
+  await page.locator('[data-map-link="missing"]').waitFor();
+  expect(await accountMapIds()).toEqual([home]);
+  expect(await page.getByText("Cloud saving needs attention").count()).toBe(0);
+});
+
+test("a map kept out of the cloud on another device stays here", async () => {
+  const { recipes } = await linkedMaps();
+  // That device tells the account before it deletes the cloud copy.
+  backend
+    .preferencesOf(A.id)
+    .set(
+      preferenceKey({ scope: "map", projectId: recipes, name: "saveInCloud" }),
+      preferenceRow("map", recipes, "saveInCloud", false),
+    );
+  backend.deleteElsewhere(recipes);
+  await refreshAccount();
+  await eventually(
+    async () =>
+      (await call("catalog", "account-1")).find((entry) => entry.id === recipes)
+        ?.saving?.cloud === false,
+    "Recipes to stay out of the cloud",
+  );
+  expect((await accountMapIds()).sort()).toContain(recipes);
+  await page.locator('[data-map-link="ready"]').waitFor();
+  // And this device turning it off tells the account first, the same way.
+  await openAccountMap(recipes);
+  await call("setSaving", { local: true, cloud: true }, "account-1");
+  await cloudSaved();
+  await call("setSaving", { local: true, cloud: false }, "account-1");
+  await eventually(
+    async () => backend.deletions.some((entry) => entry.projectId === recipes),
+    "the cloud copy to go",
+  );
+  const deletion = backend.deletions.find(
+    (entry) => entry.projectId === recipes,
+  );
+  expect(
+    deletion?.preferences.some(
+      (row) =>
+        row.projectId === recipes &&
+        row.name === "saveInCloud" &&
+        row.value === false,
+    ),
+  ).toBe(true);
 });
 
 test("logout from another tab fences a delayed getMe response and survives a stale server cookie", async () => {
@@ -1011,4 +1207,29 @@ test("the share dialog checks its link without taking the map out of the page", 
   expect(
     await share.evaluate((element) => element === document.activeElement),
   ).toBe(true);
+});
+
+test("letters typed at once after choosing a map in the picker all reach the idea", async () => {
+  await rename("Recipes");
+  const recipes = await call("id");
+  await projectMenu("New map");
+  await eventually(async () => (await call("id")) !== recipes, "a new map");
+  await rename("Home");
+  const editor = page.getByRole("textbox", { name: "Node text" });
+  for (let round = 0; round < 4; round++) {
+    await page.locator("[data-node-id]").first().click();
+    await page.keyboard.press("Alt+l");
+    const picker = page.getByRole("dialog", { name: "Choose a map" });
+    await picker.waitFor();
+    await page.keyboard.type("Recipes");
+    await picker.getByRole("option", { name: /^Recipes/ }).waitFor();
+    await page.keyboard.press("Enter");
+    // Typing on the chosen idea writes in it, from the first letter, also
+    // once the picker has reported its close.
+    await page.keyboard.type(`Linky ${round}`);
+    await Bun.sleep(100);
+    expect(await editor.inputValue()).toBe(`Linky ${round}`);
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "hidden" });
+  }
 });

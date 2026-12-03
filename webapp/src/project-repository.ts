@@ -36,7 +36,12 @@ const DELETED = "deleted/";
 interface DeletedMark {
   // Its cloud copy is still to be deleted.
   cloud: boolean;
+  // Deleted on another device: the cloud said the account deleted it.
+  elsewhere?: boolean;
 }
+// What a map imported under a fresh id, because the id its backup names was
+// taken elsewhere, took instead; see `ProjectRepository.importedAs`.
+const IMPORTED_AS = "importedAs/";
 const DEFAULT_OPEN_TIMEOUT_MS = 10_000;
 const TRIM_DELAY_MS = 1000;
 
@@ -1254,9 +1259,10 @@ export class ProjectRepository {
   // back: a sync or another tab that still has it open, or a cloud listing
   // read before the delete. An account's map also has its cloud copy, and
   // with it its share link, deleted by the cloud workspace (see
-  // `deleteCloudCopies` in project-sync.ts).
-  async remove(id: string) {
-    await this.markDeleted(id);
+  // `deleteCloudCopies` in project-sync.ts). `elsewhere`: the account
+  // deleted it on another device, so no cloud copy is left to delete.
+  async remove(id: string, { elsewhere = false } = {}) {
+    await this.markDeleted(id, { elsewhere });
     if (this.#latest === id) this.#latest = undefined;
     this.#memoryEntries.delete(id);
     this.#volatile.delete(id);
@@ -1278,11 +1284,11 @@ export class ProjectRepository {
   // The mark alone, first thing when a delete is confirmed: even if the tab
   // closes before `remove` runs, the map is gone from the list, can't be
   // opened, and its cloud copy is still deleted on a later visit.
-  async markDeleted(id: string) {
+  async markDeleted(id: string, { elsewhere = false } = {}) {
     this.#assertOpen();
-    const mark: DeletedMark = {
-      cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE,
-    };
+    const mark: DeletedMark = elsewhere
+      ? { cloud: false, elsewhere }
+      : { cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE };
     await this.#catalog.updatePreference(
       `${DELETED}${id}`,
       (value) => value ?? mark,
@@ -1299,14 +1305,18 @@ export class ProjectRepository {
     return (await this.#catalog.preference(`${DELETED}${id}`)) !== undefined;
   }
 
-  // The maps deleted here, each with whether its cloud copy is still to go.
+  // The maps deleted here, each with whether its cloud copy is still to go
+  // and whether it was deleted on another device.
   async deleted(): Promise<Map<string, DeletedMark>> {
     this.#assertOpen();
     return new Map(
-      (await this.#catalog.preferences(DELETED)).map(([key, value]) => [
-        key.slice(DELETED.length),
-        { cloud: !!(value as DeletedMark | undefined)?.cloud },
-      ]),
+      (await this.#catalog.preferences(DELETED)).map(([key, value]) => {
+        const mark = value as DeletedMark | undefined;
+        return [
+          key.slice(DELETED.length),
+          { cloud: !!mark?.cloud, ...(mark?.elsewhere && { elsewhere: true }) },
+        ];
+      }),
     );
   }
 
@@ -1314,6 +1324,24 @@ export class ProjectRepository {
   async markCloudDeleted(id: string) {
     this.#assertOpen();
     await this.#catalog.setPreference(`${DELETED}${id}`, { cloud: false });
+  }
+
+  // The maps imported here under a fresh id because the id their backups
+  // name was taken elsewhere (another account's, or another map's in the
+  // cloud): each such id, with the id the map took instead. Links to the old
+  // id lead to the new one; see import-reroutes.ts.
+  async importedAs(): Promise<Map<string, string>> {
+    this.#assertOpen();
+    const moved = new Map<string, string>();
+    for (const [key, value] of await this.#catalog.preferences(IMPORTED_AS))
+      if (typeof value === "string" && isProjectId(value))
+        moved.set(key.slice(IMPORTED_AS.length), value);
+    return moved;
+  }
+
+  async markImportedAs(original: string, id: string) {
+    this.#assertOpen();
+    await this.#catalog.setPreference(`${IMPORTED_AS}${original}`, id);
   }
 
   // Nothing uploads an anonymous map, whatever its cloud switch says.

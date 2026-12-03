@@ -58,6 +58,8 @@ class Server extends LoroApi {
   // Document bytes sent to the client.
   downloaded = 0;
   lost = false;
+  // The account deleted the map, on another device.
+  gone = false;
   mergeGate?: Promise<void>;
   constructor(id: string) {
     super();
@@ -110,8 +112,12 @@ class Server extends LoroApi {
       },
     ];
   }
+  #refuse() {
+    if (this.gone) throw new SyncError("Gone", "blocked", "project_deleted");
+  }
   override async changes(_id: string, held: Held) {
     this.reads.push(held);
+    this.#refuse();
     const { doc } = this;
     if (held.revision === String(this.revision))
       return this.#reply("loro-update");
@@ -130,6 +136,7 @@ class Server extends LoroApi {
     return this.#reply("loro-snapshot", snapshot, head);
   }
   override async merge(_id: string, bytes: Uint8Array) {
+    this.#refuse();
     this.merges.push(bytes.slice());
     try {
       this.receive(bytes);
@@ -157,7 +164,16 @@ function repository(id: string) {
   let cloud: CloudMarker | undefined;
   // The marks deleted maps leave, and whether each cloud copy is still to go.
   const deleted = new Map<string, { cloud: boolean }>();
+  // The maps deleted here because they were deleted on another device.
+  const removed: string[] = [];
   return {
+    removed,
+    // The account's preferences, taken up from the cloud.
+    preferences: { sync: async () => {} },
+    remove: async (map: string, { elsewhere = false } = {}) => {
+      if (elsewhere) removed.push(map);
+      deleted.set(map, { cloud: !elsewhere });
+    },
     scope: { namespace: "account-1" },
     names: { catalog: `test/${id}` },
     // What `remove` leaves behind for an account's map.
@@ -375,6 +391,35 @@ test("a map deleted here is not saved again, and its cloud copy is deleted once"
     signal,
   );
   expect(opened).toBe(0);
+});
+
+test("a map deleted on another device is deleted here, with no cloud copy left to delete", async () => {
+  const { doc, root, server, sync, repo } = fixture();
+  await sync.syncNow();
+  server.gone = true;
+  // An edit made here after the delete goes with the map.
+  editNodeText(doc, root, 0, 0, "Late ");
+  await sync.syncNow();
+  expect(repo.removed).toEqual([doc.id]);
+  expect((await repo.deleted()).get(doc.id)).toEqual({ cloud: false });
+  expect(sync.status.status).toBe("disabled");
+  // Nothing tries to bring it back.
+  await sync.syncNow();
+  expect(server.registrations).toBe(1);
+  expect(server.deletions).toBe(0);
+});
+
+test("a map whose cloud saving was turned off on another device stays here, out of the cloud", async () => {
+  const { doc, server, sync, repo, setSaving } = fixture();
+  await sync.syncNow();
+  server.gone = true;
+  // The account's preferences say the map left the cloud on purpose.
+  repo.preferences.sync = async () => setSaving({ local: true, cloud: false });
+  await sync.syncNow();
+  expect(repo.removed).toEqual([]);
+  expect(await repo.isDeleted(doc.id)).toBe(false);
+  expect(sync.status.status).toBe("disabled");
+  expect(await repo.isRegistered()).toBe(false);
 });
 
 // A map saved once, with the server's counters started over.
