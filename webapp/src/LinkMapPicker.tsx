@@ -188,6 +188,11 @@ function PickerBody(props: LinkMapPickerProps) {
               aria-pressed={mode() === option.mode}
               {...press(() => {
                 setMode(option.mode);
+                // Copying starts from every map, as a template is rarely
+                // named like the idea; linking starts from the idea's text
+                // again, unless the filter was typed in.
+                if (!typed())
+                  setQuery(option.mode === "copy" ? "" : props.initialQuery);
                 setChosen(undefined);
                 setEnterWaiting(false);
                 input.focus();
@@ -235,7 +240,25 @@ function PickerBody(props: LinkMapPickerProps) {
             <p class="link-map-note">Loading maps…</p>
           </Match>
           <Match when={!rows().length}>
-            <p class="link-map-note">{empty()}</p>
+            <p class="link-map-note">
+              {empty()}
+              <Show when={props.maps?.length && query().trim()}>
+                {" "}
+                <button
+                  type="button"
+                  class="link-map-show-all"
+                  {...press(() => {
+                    setQuery("");
+                    setTyped(true);
+                    setChosen(undefined);
+                    setEnterWaiting(false);
+                    input.focus();
+                  })}
+                >
+                  Show all maps
+                </button>
+              </Show>
+            </p>
           </Match>
         </Switch>
         <For each={rows()}>

@@ -260,11 +260,13 @@ test("an address naming a map this browser doesn't have opens the usual map and 
   ).waitFor();
   // The address then names the map that is open.
   await addressShows(usual);
-  // Something that isn't a map id is dropped from the address unread.
-  await load("?map=nonsense");
+  // So does something that isn't a map id at all, such as a mistyped one.
+  await load("?map=definitely-not-a-map-id");
   await opened(usual);
+  await notice(
+    "That map isn't here. It was deleted or is out of reach.",
+  ).waitFor();
   await addressShows(usual);
-  expect(await notice(/isn't here/).count()).toBe(0);
   // An address edited in place says the same, and keeps the open map.
   await page.goto(harnessUrl(`?map=${gone}`));
   await notice(
@@ -368,6 +370,47 @@ test("the trail's back button moves history back with it", async () => {
 
 // Two shared maps: "Home", whose idea "Cooking" stands for "Recipes", which
 // viewers may open too, and whose idea "Secret" stands for a private map.
+test("Back while the delete confirmation is open closes it, and deletes nothing", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await projectMenu("Delete map…");
+  const dialog = page.getByRole("dialog", { name: /Delete/ });
+  await dialog.waitFor();
+  await page.goBack();
+  await opened(home);
+  await dialog.waitFor({ state: "hidden" });
+  // Both maps are still here.
+  await openMap(recipes);
+  await openMap(home);
+});
+
+test("Forward then Back at once leaves the map the address names", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await trail().getByRole("button").click();
+  await opened(home);
+  await addressShows(home);
+  // A slow device, so Back arrives while Forward's map is still opening.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 20 });
+  for (const delay of [0, 20, 60]) {
+    await page.evaluate((delay) => {
+      history.forward();
+      setTimeout(() => history.back(), delay);
+    }, delay);
+    await page.waitForTimeout(3000);
+    await addressShows(home);
+    expect(await call("projectId")).toBe(home);
+  }
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+});
+
 function sharedMaps() {
   const recipesId = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
   const homeId = "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b";

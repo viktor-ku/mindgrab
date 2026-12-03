@@ -618,8 +618,10 @@ test("Copy in the picker pastes a map's ideas under the idea without linking", a
   await picker()
     .getByRole("button", { name: /^Copy its ideas/ })
     .click();
-  // Copying needs a map that is there: no new map is offered.
-  await picker().getByText("No map is called “Cooking”.").waitFor();
+  // Copying starts from every map, and needs one that is there: no new map
+  // is offered.
+  expect(await filter().inputValue()).toBe("");
+  await option(/^Recipes/).waitFor();
   expect(await option(/^New map/).count()).toBe(0);
   await filter().fill("Recipes");
   await option(/^Recipes/).click();
@@ -788,4 +790,24 @@ test("a map idea's long menu fits a short window and scrolls", async () => {
   await remove.scrollIntoViewIfNeeded();
   await remove.click();
   await node(idea).waitFor({ state: "detached" });
+});
+
+test("copying starts from every map, and an empty filter offers them all", async () => {
+  const { idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  expect(await filter().inputValue()).toBe("Cooking");
+  await picker()
+    .getByRole("button", { name: /^Copy its ideas/ })
+    .click();
+  expect(await filter().inputValue()).toBe("");
+  await option(/^Recipes/).waitFor();
+  await filter().fill("zzz");
+  await picker().getByText("No map is called “zzz”.").waitFor();
+  await picker().getByRole("button", { name: "Show all maps" }).click();
+  expect(await filter().inputValue()).toBe("");
+  await option(/^Recipes/).waitFor();
+  await page.keyboard.press("Escape");
+  await picker().waitFor({ state: "hidden" });
 });

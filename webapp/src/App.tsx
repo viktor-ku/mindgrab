@@ -3762,12 +3762,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     scope: { id: "address" },
     mutationFn: performFollowAddress,
   }));
+  // Each move is queued even when it names the map on screen: an open still
+  // under way (Forward, then Back at once) would otherwise leave the map it
+  // was opening on screen under the address of the one before. Queued, it
+  // checks again once that open is done.
   createEffect(
     on(
       addressedMap,
       (map) => {
-        if (map && map !== doc().id && activeHandle)
-          addressMutation.mutate(map);
+        if (map && activeHandle) addressMutation.mutate(map);
       },
       { defer: true },
     ),
@@ -4600,21 +4603,40 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     mutationKey: ["project", "delete"],
     mutationFn: performDeleteMap,
   }));
+  // The map the open confirmation is about, fixed when it opened: Back or
+  // another tab may put another map on screen meanwhile, which closes it.
+  let deleteTarget: { id: string; owner: ProjectRepository } | undefined;
   function openDeleteMap() {
     finishWriting();
     finishProjectName();
+    deleteTarget = { id: doc().id, owner: activeOwner() };
     setDeleteOpen(true);
   }
+  createEffect(
+    on(
+      () => doc().id,
+      (id) => {
+        if (untrack(deleteOpen) && deleteTarget?.id !== id) {
+          deleteTarget = undefined;
+          setDeleteOpen(false);
+        }
+      },
+      { defer: true },
+    ),
+  );
   function closeDeleteMap() {
     setDeleteOpen(false);
     canvas.focus({ preventScroll: true });
   }
   function confirmDeleteMap() {
+    const target = deleteTarget;
+    deleteTarget = undefined;
     setDeleteOpen(false);
-    if (deleteMapMutation.isPending) return;
+    if (deleteMapMutation.isPending || !target || target.id !== doc().id)
+      return;
     deleteMapMutation.mutate({
-      id: doc().id,
-      owner: activeOwner(),
+      id: target.id,
+      owner: target.owner,
       name: view().name(),
     });
   }
@@ -7126,6 +7148,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 <ArrowLeftIcon class="size-4 shrink-0" />
                 <span class="max-w-56 truncate">{trailName(step())}</span>
               </button>
+              {/* A phone's toolbar has no map name: the trail says where
+                  you are as well as where you came from. */}
+              <Show when={isPhone()}>
+                <span aria-hidden="true" class="text-stone-400">
+                  /
+                </span>
+                <span
+                  aria-current="page"
+                  class="min-w-0 truncate px-1.5 font-semibold"
+                  title={view().name()}
+                >
+                  {view().name()}
+                </span>
+              </Show>
             </nav>
           )}
         </Show>
