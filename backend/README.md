@@ -78,8 +78,12 @@ pass it together.
 `MINDGRAB_AUTH_MODE` to `local`. No WorkOS credentials or registered callbacks
 are needed. A new browser session starts signed out. Click **Sign in** to create
 the local **Boba Tee** account (`boba.tee@mindgrab.test`, external ID
-`local_boba_tee`); click **Sign out** to return to anonymous use. This account is
-separate from the WorkOS staging account and persists in the worktree database.
+`local_boba_tee`); click **Sign out** to return to anonymous use. Two more local
+accounts let tests switch accounts: **Mochi Bun** (`mochi`) and **Taro Pie**
+(`taro`). Start their sign-in with a same-origin `POST` to
+`/api/startLogin.php?account=mochi` (or `taro`); `boba` is the default. These
+accounts are separate from the WorkOS staging account and persist in the
+worktree database.
 
 The backend completes the one-use state/callback flow on `APP_URL`, sets a real
 opaque HttpOnly session cookie, and uses normal database sessions, expiry,

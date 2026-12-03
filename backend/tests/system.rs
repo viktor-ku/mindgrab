@@ -2,7 +2,7 @@ mod common;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use common::*;
 use mindgrab_backend::auth::{SESSION_COOKIE, hash};
-use mindgrab_backend::config::Quota;
+use mindgrab_backend::config::{AuthMode, Quota};
 use mindgrab_state::{Color, Command, Project};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -30,6 +30,63 @@ async fn upload(f: &Fixture, browser: &str, id: Uuid, project: &Project) -> reqw
         .send()
         .await
         .unwrap()
+}
+#[tokio::test]
+async fn local_sign_in_offers_several_accounts() {
+    let f = Fixture::with_posthog("http://localhost:5173", AuthMode::Local, None).await;
+    for (account, external_id, email) in [
+        (None, "local_boba_tee", "boba.tee@mindgrab.test"),
+        (Some("mochi"), "local_mochi_bun", "mochi.bun@mindgrab.test"),
+        (Some("taro"), "local_taro_pie", "taro.pie@mindgrab.test"),
+    ] {
+        let mut request = f.post("startLogin", "");
+        if let Some(account) = account {
+            request = request.query(&[("account", account)]);
+        }
+        let started = request.send().await.unwrap();
+        assert_eq!(started.status(), 303);
+        let jar = cookies(started.headers());
+        let location =
+            reqwest::Url::parse(started.headers()["location"].to_str().unwrap()).unwrap();
+        let callback = format!(
+            "{}/api/auth/callback.php?{}",
+            f.url,
+            location.query().unwrap()
+        );
+        let response = f
+            .client
+            .get(&callback)
+            .header("cookie", jar.join("; "))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 303);
+        let location = response.headers()["location"].to_str().unwrap();
+        assert!(!location.contains("auth_error"), "{location}");
+        let jar = cookies(response.headers());
+        let session = format!("{}=", f.backend.config.cookie_name(SESSION_COOKIE));
+        let browser = jar
+            .iter()
+            .find_map(|cookie| cookie.strip_prefix(&session))
+            .unwrap();
+        let user: Value = f
+            .rpc("getMe", browser, json!({}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(user["external_id"], external_id);
+        assert_eq!(user["email"], email);
+    }
+    // Only the offered accounts sign in.
+    let unknown = f
+        .post("startLogin", "")
+        .query(&[("account", "eve")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 400);
+    f.close().await;
 }
 #[tokio::test]
 async fn authkit_state_pkce_callback_refresh_and_logout() {

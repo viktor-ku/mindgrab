@@ -286,7 +286,7 @@ pub async fn rpc(
     declared_within(method, &headers)?;
     match method {
         "getHealth" => return Ok(health(axum::extract::State(app)).await),
-        "startLogin" => return app.auth.start(&headers).await,
+        "startLogin" => return app.auth.start(&headers, query.as_deref()).await,
         "logout" => return app.auth.logout(&headers).await,
         "getMe" => return Ok(Json(app.auth.identify(&headers).await?).into_response()),
         // Anyone holding a share token may read; no session is involved.
