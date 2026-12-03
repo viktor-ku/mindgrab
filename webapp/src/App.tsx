@@ -4256,8 +4256,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     });
   }
   // Copies a map's ideas in under an idea: the ideas under its central idea,
-  // then any other central ideas with theirs. Unlinks the idea in the same
-  // step when it stood for that map.
+  // then any other central ideas with theirs. A map idea becomes a plain idea
+  // in the same step, whichever map it stood for: the copy takes the link's
+  // place, so Open and Peek never lead to a map other than the one copied.
   async function copyMapInto(
     idea: string,
     map: string,
@@ -4280,8 +4281,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     }
     const [first, ...others] = projectForest(stored);
     const entries = [...(first?.children ?? []), ...others].map(forestEntry);
-    const unlink = view().map(idea) === map;
+    const linked = view().map(idea);
+    const unlink = linked !== undefined;
     const name = truncate(stored.name, 30);
+    const linkedLook = linked === undefined ? undefined : mapLook(linked);
+    const replaced =
+      linked === undefined || linked === map
+        ? " in place of the link"
+        : linkedLook?.kind === "ready"
+          ? ` in place of the link to “${truncate(linkedLook.name, 30)}”`
+          : " in place of its link";
     // The idea stands in for the copied map's central idea: it takes that
     // idea's note when it has none of its own.
     const note =
@@ -4293,7 +4302,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (note) setNodeNote(doc, idea, note);
     };
     if (!entries.length) {
-      if (!unlink) {
+      if (linked !== map) {
         showNotice({
           message: `“${name}” has only its central idea, so there is nothing to copy yet`,
         });
@@ -4315,7 +4324,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       zoomIn: false,
       message: (count) =>
         `Copied ${count} ${count === 1 ? "idea" : "ideas"} from “${name}”${
-          unlink ? " in place of the link" : ""
+          unlink ? replaced : ""
         }`,
     });
     track("map_idea_copied");
@@ -6759,9 +6768,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   setMenuOpen(false);
                   exportCurrentProject();
                 })}
-                aria-label="Export JSON"
+                aria-label="Export backup"
               >
-                JSON
+                {/* Named for what it is for: Import backup reads it back. */}
+                Backup
                 <span class="menu-hint">.json</span>
               </button>
               <button
@@ -7327,18 +7337,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       >
         <Show when={notice()}>
           {(current) => (
+            // Only its button takes the pointer: a press on the words goes
+            // through to the map, so a notice over an idea never blocks it.
             <div
               role="status"
-              data-no-pan
               data-toolbar
-              class="notice pointer-events-auto flex min-w-0 items-center gap-3 cursor-default"
+              class="notice pointer-events-none flex min-w-0 items-center gap-3 cursor-default"
             >
               <span class="min-w-0 truncate">{current().message}</span>
               <Show when={current().action}>
                 {(action) => (
                   <button
                     type="button"
-                    class="notice-action"
+                    data-no-pan
+                    class="notice-action pointer-events-auto"
                     {...press(() => {
                       setNotice(undefined);
                       const undoing = action().run === undo;
@@ -8291,7 +8303,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   class="menu-item"
                   {...press(fromPanel(exportCurrentProject))}
                 >
-                  JSON
+                  Backup
                   <span class="menu-hint">.json</span>
                 </button>
                 <button

@@ -240,7 +240,7 @@ async function downloadProject() {
     }),
   );
   const download = page.waitForEvent("download");
-  await projectMenu("Export JSON");
+  await projectMenu("Export backup");
   const saved = await download;
   const path = await saved.path();
   if (!path) throw new Error("No downloaded file.");

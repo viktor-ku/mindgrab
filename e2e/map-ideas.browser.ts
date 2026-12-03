@@ -184,7 +184,7 @@ async function downloadProject() {
     }),
   );
   const download = page.waitForEvent("download");
-  await projectMenu("Export JSON");
+  await projectMenu("Export backup");
   const path = await (await download).path();
   if (!path) throw new Error("No downloaded file.");
   return Bun.file(path).text();
@@ -636,6 +636,31 @@ test("Copy in the picker pastes a map's ideas under the idea without linking", a
         .length ?? -1) === 0,
     idea,
   );
+});
+
+test("copying another map onto a map idea takes the link's place, and says so", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await newMap("Pantry", ["Rice", "Beans"]);
+  await openMap(home);
+  await link(idea, "Recipes");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await picker()
+    .getByRole("button", { name: /^Copy its ideas/ })
+    .click();
+  await filter().fill("Pantry");
+  await option(/^Pantry/).click();
+  await notice(
+    "Copied 2 ideas from “Pantry” in place of the link to “Recipes”",
+  ).waitFor();
+  // Open and Peek no longer lead to Recipes.
+  expect(await linkOf(idea)).toBeUndefined();
+  expect(await childTexts(idea)).toEqual(["Rice", "Beans"]);
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
+  expect(await linkOf(idea)).toBe(recipes);
+  expect(await childTexts(idea)).toEqual([]);
 });
 
 test("Turn into a copy pastes the linked map's ideas and unlinks in one step", async () => {

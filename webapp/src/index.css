@@ -2900,6 +2900,10 @@ kbd {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  /* The eye alone says it; the name gets the room. */
+  .map-peek-mode-label {
+    display: none;
+  }
 }
 .map-peek-mode {
   display: inline-flex;

@@ -12,11 +12,7 @@ import {
 } from "solid-js";
 import { makeEventListener } from "@solid-primitives/event-listener";
 import { debounce } from "@solid-primitives/scheduled";
-import {
-  createQueries,
-  createQuery,
-  keepPreviousData,
-} from "@tanstack/solid-query";
+import { createQueries, createQuery } from "@tanstack/solid-query";
 import { type HistoryState, useRouter } from "@tanstack/solid-router";
 import { QUICK_RETRIES, saveRetryDelay } from "./query-client";
 import { Node } from "./App";
@@ -249,8 +245,11 @@ export function SharedProject(props: { token: string }) {
       }),
       enabled: !revoked() && asked.length > 0,
       // The answer so far stays shown while a newer one is read, so cards
-      // keep their look instead of blinking to loading.
-      placeholderData: keepPreviousData,
+      // keep their look instead of blinking to loading. Before the first
+      // answer, an empty one: reading no data at all would suspend the page,
+      // blanking the map while a failing lookup is retried.
+      placeholderData: (previous?: { asked: Set<string>; maps: SharedMap[] }) =>
+        previous ?? { asked: new Set<string>(), maps: [] },
       refetchInterval: 60_000,
       retry: (failures: number, error: Error) =>
         failures < QUICK_RETRIES &&

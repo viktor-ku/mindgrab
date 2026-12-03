@@ -669,3 +669,21 @@ test("a shared link that stopped working offers the way back to the map it was o
   await idea("Cooking").waitFor();
   await page.waitForSelector('[data-node-id][data-selected="true"]');
 });
+
+test("a shared map stays readable while its linked maps can't be looked up", async () => {
+  await sharedMaps();
+  // The lookup of linked maps fails as a busy server does, and is retried.
+  await page.route(/\/api\/getSharedMaps\.php$/, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  // The map shows at once, its map ideas loading, not a blank page until
+  // the retries give up.
+  await idea("Cooking").waitFor({ timeout: 3000 });
+  await page.waitForSelector('[data-map-link="loading"]', { timeout: 3000 });
+  await page
+    .getByRole("button", { name: "Retry" })
+    .waitFor({ timeout: 20_000 });
+  expect(await idea("Cooking").isVisible()).toBe(true);
+});

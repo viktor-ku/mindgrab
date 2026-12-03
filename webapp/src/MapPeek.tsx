@@ -452,7 +452,7 @@ export function MapPeek(props: {
           title="Drag or use the arrow keys to look around; + and − zoom"
         >
           <EyeIcon class="size-3.5" />
-          View only
+          <span class="map-peek-mode-label">View only</span>
         </span>
         <div class="map-peek-actions">
           <button

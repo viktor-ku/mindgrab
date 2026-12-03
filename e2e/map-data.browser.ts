@@ -218,10 +218,10 @@ test("a Markdown outline names a map idea's map", async () => {
 
 test("backups of linked maps keep their links when imported elsewhere", async () => {
   const { recipes, home } = await linkedMaps();
-  const homeBackup = await download("Export JSON");
+  const homeBackup = await download("Export backup");
   expect(JSON.parse(homeBackup).project.id).toBe(home);
   await openMap(recipes);
-  const recipesBackup = await download("Export JSON");
+  const recipesBackup = await download("Export backup");
 
   // Another browser, without either map: both keep their ids, so the link
   // leads to the imported Recipes.
@@ -248,7 +248,7 @@ test("backups of linked maps keep their links when imported elsewhere", async ()
 test("importing the backup of a deleted map brings it back, and its links lead to it again", async () => {
   const { recipes, home } = await linkedMaps();
   await openMap(recipes);
-  const backup = await download("Export JSON");
+  const backup = await download("Export backup");
   await projectMenu("Delete map…");
   const dialog = page.getByRole("dialog", { name: /Delete/ });
   await dialog.getByRole("button", { name: "Delete map", exact: true }).click();
