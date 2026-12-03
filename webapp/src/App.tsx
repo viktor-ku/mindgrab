@@ -4818,7 +4818,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }) {
     finishWriting();
     finishProjectName();
-    if (elsewhere) setDeleteOpen(false);
+    if (elsewhere)
+      batch(() => {
+        setDeleteOpen(false);
+        // Its "This map" switches would act on the map that takes its
+        // place, and it would hide the notice saying why.
+        setShowPreferences(false);
+      });
     const target = repository;
     const label = truncate(name, 40);
     let keptName: string | undefined;

@@ -326,19 +326,19 @@ export function ShareDialog(props: {
                 <Show when={unshared().kept.length}>
                   {(kept) => (
                     <p class="mt-1">
-                      {listNames(unshared().kept)} {kept() === 1 ? "is" : "are"}{" "}
-                      kept out of Mindgrab Cloud, so{" "}
-                      {kept() === 1 ? "it" : "they"} can’t be shared. Turn on
-                      “Save in Mindgrab Cloud” for{" "}
-                      {kept() === 1 ? "it" : "them"} to share{" "}
-                      {kept() === 1 ? "it" : "them"}.
+                      {quoteNames(unshared().kept)}{" "}
+                      {kept() === 1 ? "is" : "are"} kept out of Mindgrab Cloud,
+                      so {kept() === 1 ? "it" : "they"} can’t be shared. To
+                      share {kept() === 1 ? "it" : "them"}, turn on “Save in
+                      Mindgrab Cloud” in {kept() === 1 ? "its" : "their"}{" "}
+                      preferences.
                     </p>
                   )}
                 </Show>
                 <Show when={unshared().pending.length}>
                   {(pending) => (
                     <p class="mt-1">
-                      {listNames(unshared().pending)}{" "}
+                      {quoteNames(unshared().pending)}{" "}
                       {pending() === 1 ? "isn’t" : "aren’t"} in your account in
                       Mindgrab Cloud yet, so {pending() === 1 ? "it" : "they"}{" "}
                       can’t be shared from here. A map made moments ago gets
@@ -424,11 +424,15 @@ function held<T>(query: {
   return query.isPending || query.isLoadingError ? undefined : query.data;
 }
 
+// Names in a sentence, each in quotes: “A”, “B” and “C”.
+const quoteNames = (names: readonly string[]) => listNames(names, 3, true);
+
 // Up to three names, then how many more: “A, B, C and 2 more”.
-export function listNames(names: readonly string[], shown = 3) {
-  const labels = names.map(
-    (name) => truncate(name.trim(), 40) || "Untitled map",
-  );
+export function listNames(names: readonly string[], shown = 3, quoted = false) {
+  const labels = names.map((name) => {
+    const label = truncate(name.trim(), 40) || "Untitled map";
+    return quoted ? `“${label}”` : label;
+  });
   if (labels.length <= shown)
     return labels.length < 2
       ? (labels[0] ?? "")
