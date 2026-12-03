@@ -4789,7 +4789,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       // opened from is selected again, and the history entry left behind is
       // the deleted map's, not a second copy of the map that took its place.
       const step = mapTrail().at(-1);
+      // Changes kept in a new map come first: that map takes the screen.
       if (
+        !kept &&
         doc().id === id &&
         step &&
         step.from !== id &&
