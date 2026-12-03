@@ -216,6 +216,21 @@ export async function claimAnonymousProjects(
   )
     throw new Error("Invalid anonymous project destination.");
   const claimed: string[] = [];
+  // The maps the account keeps in the cloud, read once per run. Registering
+  // one of their ids would succeed, as it is the account's own, and the copy
+  // would merge into that map; such an id is taken like another account's.
+  let inCloud: Promise<Set<string>> | undefined;
+  const cloudHas = async (id: string) => {
+    inCloud ??= api
+      .list(signal)
+      .then((projects) => new Set(projects.map((p) => p.projectId)));
+    try {
+      return (await inCloud).has(id);
+    } catch (error) {
+      inCloud = undefined;
+      throw error;
+    }
+  };
   // The finished copies' new ids, and `moving`'s, about to finish.
   const reroutes = async (moving?: { id: string; targetId: string }) => {
     const moved = claimReroutes(
@@ -302,14 +317,15 @@ export async function claimAnonymousProjects(
         signal.throwIfAborted();
         const targetId = marker.targetId;
         // Recover an orphaned document before deciding this UUID is free.
-        await destination.list({ includeClaims: true });
+        const claimSource = `${source.names.catalog}/${entry.id}`;
+        const ours = (await destination.list({ includeClaims: true })).some(
+          (held) => held.id === targetId && held.claimSource === claimSource,
+        );
         signal.throwIfAborted();
+        // A copy this claim made already, cut short, is taken up again.
         if (
-          !(await destination.reserveClaim(
-            targetId,
-            entry.name,
-            `${source.names.catalog}/${entry.id}`,
-          ))
+          (!ours && (await cloudHas(targetId))) ||
+          !(await destination.reserveClaim(targetId, entry.name, claimSource))
         ) {
           marker = await source.rerouteClaim(entry.id, ownerId, targetId);
           if (!marker || marker.ownerId !== ownerId) return;

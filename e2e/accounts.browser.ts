@@ -14,7 +14,10 @@ import type { ViteDevServer } from "vite";
 import { createServer } from "vite";
 import type { ProjectDocument } from "../webapp/src/project-document";
 import type { User } from "../webapp/src/auth-session";
-import { openProjectDocument } from "../webapp/src/project-document";
+import {
+  createProjectDocument,
+  openProjectDocument,
+} from "../webapp/src/project-document";
 import { PROJECT_FILE_VERSION } from "../webapp/src/project-import-export";
 import type { AccountHarness } from "./accounts-harness";
 import { preferenceKey, preferenceRow } from "../webapp/src/preferences";
@@ -94,6 +97,21 @@ class Backend {
     this.preferences.set(ownerId, rows);
     return rows;
   }
+  // Puts a map in the cloud as the account's other device makes or restores
+  // it, under this id.
+  makeElsewhere(projectId: string, name: string) {
+    const doc = createProjectDocument(projectId, name, { text: name });
+    this.projects.get(projectId)?.doc.destroy();
+    this.projects.set(projectId, {
+      ownerId: A.id,
+      doc,
+      updatedAt: new Date(this.clock++).toISOString(),
+    });
+    this.deleted.delete(projectId);
+    this.advance(projectId);
+  }
+  // Holds reads of these maps until released.
+  heldReads = new Map<string, ReturnType<typeof deferred>>();
   // The cloud cannot be reached, as from a device offline.
   unreachable = false;
   async route(route: Route) {
@@ -242,6 +260,7 @@ class Backend {
       durable: true,
     });
     if (operation === "/api/getProjectSnapshot.php") {
+      await this.heldReads.get(id)?.promise;
       const held = request.postDataJSON();
       return route.fulfill({
         json:
@@ -315,6 +334,7 @@ beforeEach(async () => {
 afterEach(async () => {
   backend.meGate?.resolve();
   backend.registerGate?.resolve();
+  for (const read of backend.heldReads.values()) read.resolve();
   await context.close();
   for (const record of backend.projects.values()) record.doc.destroy();
   expect(errors).toEqual([]);
@@ -722,7 +742,7 @@ const backup = (id: string, name = "Imported", link?: string) =>
     },
   });
 // Imports a backup, which opens, and gives its map's id.
-async function upload(json: string) {
+async function upload(json: string, signedIn = true) {
   await page.evaluate(() =>
     Object.defineProperty(window, "showOpenFilePicker", {
       value: undefined,
@@ -738,7 +758,7 @@ async function upload(json: string) {
     buffer: Buffer.from(json),
   });
   await eventually(async () => (await call("id")) !== previous, "import");
-  await cloudSaved();
+  if (signedIn) await cloudSaved();
   return call("id");
 }
 // Another account's map with this id.
@@ -930,7 +950,7 @@ const keptNotice = () =>
   page
     .locator(".notice")
     .getByText(
-      "“Recipes” was deleted on another device. Changes made here are kept in “Recipes (kept from this device)”",
+      "“Recipes” was deleted on another device. Your changes are in a copy, “Recipes (kept from this device)”.",
       { exact: true },
     );
 const shownTexts = () =>
@@ -983,6 +1003,8 @@ test("text being typed in a map deleted on another device is kept, to the last l
   await page.keyboard.type(" typed");
   await keptNotice().waitFor();
   expect(await call("id")).not.toBe(recipes);
+  // The editor stays open, in the kept map.
+  await page.keyboard.press("Escape");
   await eventually(
     async () => (await shownTexts()).includes("Half typed"),
     "the typed text in the kept map",
@@ -1028,6 +1050,177 @@ test("a map kept out of the cloud on another device stays here", async () => {
         row.value === false,
     ),
   ).toBe(true);
+});
+
+test("keys typed as a map deleted on another device gives way to its copy all land in the copy", async () => {
+  const { recipes } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  await page.locator("[data-node-id]").first().click();
+  await page.keyboard.press("Tab");
+  const editor = page.getByRole("textbox", { name: "Node text" });
+  await editor.waitFor();
+  await page.keyboard.type("Half");
+  let typed = "Half";
+  backend.deleteElsewhere(recipes);
+  // Typing goes on, a key at a time, while the delete is found and the copy
+  // takes the map's place.
+  for (let keys = 0; (await call("id")) === recipes; keys++) {
+    if (keys > 300) throw new Error("The kept copy never opened");
+    await page.keyboard.type("x", { delay: 30 });
+    typed += "x";
+  }
+  await page.keyboard.type("MORE", { delay: 30 });
+  typed += "MORE";
+  await keptNotice().waitFor();
+  // Still writing, in the copy: nothing dropped, doubled or replaced.
+  expect(await editor.inputValue()).toBe(typed);
+  await page.keyboard.press("Escape");
+  expect(
+    (await shownTexts()).filter((text) => text?.startsWith("Half")),
+  ).toEqual([typed]);
+  const kept = await call("id");
+  await eventually(
+    async () =>
+      backend.projects
+        .get(kept)
+        ?.doc.view()
+        .nodes.some((node) => node.text === typed) ?? false,
+    "the typed text to reach the cloud",
+  );
+});
+
+test("a map name being typed as a map deleted on another device gives way to its copy is kept", async () => {
+  const { recipes } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  backend.unreachable = true;
+  await addChild("Soups");
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await name.click();
+  await name.press("End");
+  await page.keyboard.type(" and soups");
+  backend.deleteElsewhere(recipes);
+  backend.unreachable = false;
+  await refreshAccount();
+  await keptNotice().waitFor();
+  const kept = await call("id");
+  expect(kept).not.toBe(recipes);
+  expect(await name.inputValue()).toBe("Recipes and soups");
+  await page.keyboard.type("!");
+  await page.keyboard.press("Enter");
+  await eventually(
+    async () =>
+      backend.projects.get(kept)?.doc.view().name === "Recipes and soups!",
+    "the name to reach the copy in the cloud",
+  );
+});
+
+test("changes to a map deleted on another device while another map is open are kept in a copy, with a notice", async () => {
+  const { recipes, home } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  backend.unreachable = true;
+  await addChild("Soups");
+  await openAccountMap(home);
+  backend.deleteElsewhere(recipes);
+  backend.unreachable = false;
+  await refreshAccount();
+  await page
+    .locator(".notice")
+    .getByText(
+      "Changes to “Recipes”, deleted on another device, are in a copy, “Recipes (kept from this device)”.",
+      { exact: true },
+    )
+    .waitFor();
+  expect(await call("id")).toBe(home);
+  const ids = await accountMapIds();
+  expect(ids).toHaveLength(2);
+  expect(ids).toContain(home);
+  expect(ids).not.toContain(recipes);
+});
+
+test("a peek of a map deleted on another device closes within moments", async () => {
+  const { recipes } = await linkedMaps();
+  await page.locator('[data-map-link="ready"]').click();
+  await page.keyboard.press("Alt+p");
+  const peek = page.locator(".map-peek");
+  await peek.waitFor();
+  backend.deleteElsewhere(recipes);
+  // Well before the cloud's next pass, half a minute on.
+  await peek.waitFor({ state: "detached", timeout: 8000 });
+  await page.locator('[data-map-link="missing"]').waitFor();
+});
+
+test("a map just made on another device is found at once by a link to it or its address", async () => {
+  await login();
+  await cloudSaved();
+  const made = crypto.randomUUID();
+  backend.makeElsewhere(made, "Made elsewhere");
+  // A link to it, here before the map itself.
+  await upload(backup(crypto.randomUUID(), "Alpha", made));
+  await page.locator('[data-map-link="ready"]').waitFor({ timeout: 5000 });
+  expect(await page.locator(".map-idea-subtitle").textContent()).toBe(
+    "Made elsewhere",
+  );
+  // Its address.
+  const addressed = crypto.randomUUID();
+  backend.makeElsewhere(addressed, "Addressed");
+  await page.goto(`${appUrl}?map=${addressed}`);
+  await ready();
+  expect(await call("id")).toBe(addressed);
+  expect(
+    await page.getByRole("textbox", { name: "Project name" }).inputValue(),
+  ).toBe("Addressed");
+});
+
+test("a map deleted on another device comes back once it is restored there", async () => {
+  const { recipes, home } = await linkedMaps();
+  backend.deleteElsewhere(recipes);
+  await refreshAccount();
+  await page.locator('[data-map-link="missing"]').waitFor();
+  expect(await accountMapIds()).toEqual([home]);
+  // Restored from a backup on the other device, under its old id.
+  backend.makeElsewhere(recipes, "Recipes");
+  await page.reload();
+  await ready();
+  await page.locator('[data-map-link="ready"]').waitFor();
+  expect(await page.locator(".map-idea-subtitle").textContent()).toBe(
+    "Recipes",
+  );
+  expect((await accountMapIds()).sort()).toEqual([home, recipes].sort());
+});
+
+test("a backup imported signed out of a map the account has becomes a copy at sign-in, not part of the map", async () => {
+  await login();
+  await rename("Planets");
+  const id = await call("id");
+  await eventually(
+    async () => backend.projects.get(id)?.doc.view().name === "Planets",
+    "Planets to reach the cloud",
+  );
+  const before = backend.projects.get(id)?.doc.view();
+  await freshBrowser();
+  // This browser has not downloaded the account's map when the claim runs.
+  backend.heldReads.set(id, deferred());
+  expect(await upload(backup(id, "Planets"), false)).toBe(id);
+  await login();
+  await claimed(id);
+  const copy = (await call("catalog", "anonymous", true)).find(
+    (entry) => entry.id === id,
+  )?.claim?.targetId;
+  expect(copy).toBeDefined();
+  expect(copy).not.toBe(id);
+  backend.heldReads.get(id)?.resolve();
+  await eventually(
+    async () => (await accountMapIds()).includes(id),
+    "the account's own map to come down",
+  );
+  await eventually(
+    async () => backend.projects.get(copy ?? "")?.ownerId === A.id,
+    "the copy to reach the cloud",
+  );
+  expect(backend.projects.get(id)?.doc.view()).toEqual(before);
 });
 
 test("logout from another tab fences a delayed getMe response and survives a stale server cookie", async () => {

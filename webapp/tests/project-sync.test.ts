@@ -181,7 +181,7 @@ function repository(id: string) {
         from: map,
         texts: doc.view().nodes.map((node) => node.text),
       });
-      return "kept-id";
+      return { id: "kept-id", name: "Planning (kept from this device)" };
     },
     remove: async (
       map: string,
@@ -199,6 +199,9 @@ function repository(id: string) {
     deleted: async () => new Map(deleted),
     markCloudDeleted: async (map: string) => {
       deleted.set(map, { cloud: false });
+    },
+    unmarkDeleted: async (map: string) => {
+      deleted.delete(map);
     },
     isRegistered: async () => registered,
     cloudAttempted: async () => attempted,
@@ -391,23 +394,26 @@ test("a map deleted here is not saved again, and its cloud copy is deleted once"
   expect(server.reads).toHaveLength(0);
   const { signal } = new AbortController();
   const api = server as LoroApi;
+  // A listing read before its cloud copy is deleted brings nothing back.
+  let opened = 0;
+  const discovering = {
+    ...repo,
+    list: async () => [],
+    open: async () => {
+      opened++;
+    },
+  } as unknown as ProjectRepository;
+  await discoverProjects(discovering, server, signal);
+  expect(opened).toBe(0);
   await deleteCloudCopies(repo as unknown as ProjectRepository, api, signal);
   await deleteCloudCopies(repo as unknown as ProjectRepository, api, signal);
   expect(server.deletions).toBe(1);
-  // A listing that still names it brings nothing back.
-  let opened = 0;
-  await discoverProjects(
-    {
-      ...repo,
-      list: async () => [],
-      open: async () => {
-        opened++;
-      },
-    } as unknown as ProjectRepository,
-    server,
-    signal,
-  );
-  expect(opened).toBe(0);
+  expect(await repo.isDeleted(doc.id)).toBe(true);
+  // Listed again after its cloud copy was deleted, it was restored since,
+  // such as from a backup: it comes back here.
+  await discoverProjects(discovering, server, signal).catch(() => {});
+  expect(opened).toBe(1);
+  expect(await repo.isDeleted(doc.id)).toBe(false);
 });
 
 test("a map deleted on another device is deleted here, with no cloud copy left to delete", async () => {

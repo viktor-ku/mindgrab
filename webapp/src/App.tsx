@@ -206,7 +206,11 @@ import type {
   NodeSize,
 } from "./mind-map";
 import { backendDeployment } from "./backend";
-import { CloudWorkspace, openLatestCloudProject } from "./project-sync";
+import {
+  CloudWorkspace,
+  fetchCloudProject,
+  openLatestCloudProject,
+} from "./project-sync";
 import type { CloudStatus } from "./project-sync";
 import { createLocalSave } from "./local-save";
 import { SaveErrorDialog } from "./SaveErrorDialog";
@@ -867,9 +871,46 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       },
       undefined,
       queryClient,
+      // The open map's kept copy is announced as it takes the screen.
+      (name, kept) => {
+        if (repository !== owner || disposed) return;
+        showNotice({
+          message: `Changes to “${truncate(name, 30)}”, deleted on another device, are in a copy, “${truncate(kept.name, 40)}”.`,
+        });
+      },
     );
     if (activeHandle && handleRepository === owner)
       cloud.activate(activeHandle);
+  }
+
+  // One of the account's maps this browser has not downloaded yet, such as
+  // one just made on another device, comes down before it is called
+  // missing. Whether it is here now. A miss is asked again after a moment,
+  // as the map may reach the cloud just after the link to it, then only
+  // once a minute.
+  function fetchAccountMap(owner: ProjectRepository, id: string) {
+    const ownerId = Number(owner.scope.namespace.replace("account-", ""));
+    if (owner.scope.namespace !== accountNamespace(ownerId))
+      return Promise.resolve(false);
+    return queryClient
+      .fetchQuery({
+        queryKey: ["cloud-map", owner.names.catalog, id],
+        queryFn: ({ signal }) =>
+          fetchCloudProject(
+            owner,
+            new LoroApi(undefined, undefined, ownerId, queryClient),
+            id,
+            AbortSignal.any([
+              signal,
+              AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS),
+            ]),
+          ),
+        staleTime: (query) =>
+          query.state.dataUpdateCount < 5 ? 2_000 : 60_000,
+        gcTime: 120_000,
+        retry: false,
+      })
+      .catch(() => false);
   }
 
   function ephemeralDocument() {
@@ -1130,6 +1171,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (await lists(target)) return target;
     const source = anonymousRepo();
     if (source && source !== target && (await lists(source))) return source;
+    if (await fetchAccountMap(target, id)) return target;
   }
 
   // The first map opens from the address when it names one this browser
@@ -3659,8 +3701,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       enabled: ids.length > 0,
       staleTime: 0,
       // A linked map edited in another tab changes its shape without a
-      // catalog change, so looks are read again now and then.
-      refetchInterval: 15_000,
+      // catalog change, so looks are read again now and then; sooner while
+      // one is missing, as it may be on its way from another device.
+      refetchInterval: (query: {
+        state: { data?: Map<string, MapIdeaLook> };
+      }) =>
+        [...(query.state.data?.values() ?? [])].some(
+          (look) => look.kind === "missing",
+        )
+          ? 3_000
+          : 15_000,
       refetchOnWindowFocus: true,
       // Never without data, or linking the first map idea would suspend the
       // route and detach the canvas (see keepList); ideas show as loading.
@@ -3669,9 +3719,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     };
   });
   async function readMapLooks(owner: ProjectRepository, ids: string[]) {
-    const entries = new Map(
+    let entries = new Map(
       (await owner.list()).map((entry) => [entry.id, entry]),
     );
+    // Maps made on another device and not downloaded yet come down first.
+    const fetched = await Promise.all(
+      ids
+        .filter((id) => !entries.has(id))
+        .map((id) => fetchAccountMap(owner, id)),
+    );
+    if (fetched.some(Boolean))
+      entries = new Map((await owner.list()).map((entry) => [entry.id, entry]));
     const looks = new Map<string, MapIdeaLook>();
     await Promise.all(
       ids.map(async (id) => {
@@ -4103,6 +4161,26 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       placeholderData: null,
     };
   });
+  // The peeked map, if it is the account's, is synced every few seconds
+  // rather than with the cloud's next pass, so it leaves soon after it is
+  // deleted on another device.
+  createQuery(() => {
+    const owner = activeOwner();
+    const map = peek()?.map;
+    return {
+      queryKey: ["peek-sync", owner.names.catalog, map ?? null] as const,
+      queryFn: async () => {
+        if (map && cloud?.repository === owner) await cloud.check(map);
+        return null;
+      },
+      enabled: !!map,
+      staleTime: 0,
+      gcTime: 0,
+      refetchInterval: 5_000,
+      retry: false,
+      placeholderData: null,
+    };
+  });
   function togglePeek(idea = selectedId()) {
     const map = idea && view().map(idea);
     if (!idea || !map || peek()?.idea === idea) {
@@ -4405,6 +4483,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       });
       const map = handle.id;
       await handle.close();
+      // Saved to the cloud now, so the account's other devices find it as
+      // soon as they see the link.
+      if (owner === cloud?.repository) cloud.refresh();
       // Making a map here does not make it the one to open next time, unless
       // another map was opened meanwhile.
       if (doc().id === from) await owner.setLatestProject(from).catch(() => {});
@@ -4851,8 +4932,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     elsewhere?: "tab" | "device";
     kept?: string;
   }) {
-    finishWriting();
-    finishProjectName();
+    // A kept copy takes over the editing as it is, idea text or map name
+    // half typed: nothing is closed, so no key lands in the deleted map.
+    if (!kept) {
+      finishWriting();
+      finishProjectName();
+    }
     if (elsewhere)
       batch(() => {
         setDeleteOpen(false);
@@ -4898,8 +4983,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (kept && doc().id === id) {
         const handle = await owner.open(kept).catch(() => undefined);
         keptName = handle && projectName(handle.doc);
+        // The copy holds this map's history under the same idea ids, so the
+        // view, the selection and an open editor carry over, and what was
+        // typed since the copy was made comes with it.
         if (handle)
-          await activate(handle, owner, { merge: () => doc().snapshot() });
+          await activate(handle, owner, {
+            keepView: true,
+            merge: () => doc().snapshot(),
+          });
+      }
+      if (kept && doc().id === id) {
+        finishWriting();
+        finishProjectName();
       }
       // One tab at a time finds the map to show instead, so tabs that all
       // had the only map open share the one new map the first makes.
@@ -4947,7 +5042,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     showNotice({
       message:
         elsewhere === "device"
-          ? `“${label}” was deleted on another device${keptName ? `. Changes made here are kept in “${truncate(keptName, 60)}”` : ""}`
+          ? `“${label}” was deleted on another device${keptName ? `. Your changes are in a copy, “${truncate(keptName, 40)}”.` : ""}`
           : elsewhere
             ? `“${label}” was deleted in another tab`
             : `Deleted “${label}”`,

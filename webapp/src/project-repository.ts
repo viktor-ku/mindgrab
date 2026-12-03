@@ -1315,21 +1315,19 @@ export class ProjectRepository {
 
   // Keeps what this device holds of a map about to be deleted, history and
   // all, as a new map under a fresh id beside it, named to say so, with the
-  // map's own preferences. Gives the new map's id. A map deleted on another
+  // map's own preferences. Gives the new map's id and name. A map deleted on another
   // device keeps this way the changes made here that the cloud never got.
   async keep(id: string, doc: ProjectDocument) {
     this.#assertOpen();
     const kept = crypto.randomUUID();
     const seed = openProjectDocument(kept, [doc.snapshot()]);
-    const name = [...(projectName(doc) || "Untitled map")];
-    renameProject(
-      seed,
-      `${name.length > 100 ? `${name.slice(0, 99).join("")}…` : name.join("")} (kept from this device)`,
-    );
+    const base = [...(projectName(doc) || "Untitled map")];
+    const name = `${base.length > 100 ? `${base.slice(0, 99).join("")}…` : base.join("")} (kept from this device)`;
+    renameProject(seed, name);
     await copyMapPreferences(this.preferences, id, this.preferences, kept);
     const handle = await this.#createFromSeed(kept, seed);
     await handle.close();
-    return kept;
+    return { id: kept, name };
   }
 
   // Takes back a mark whose delete could not go ahead.
