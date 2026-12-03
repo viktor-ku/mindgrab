@@ -24,9 +24,9 @@ import type {
 export const PROJECT_FILE_FORMAT = "mindgrab-project";
 // 5 added Tailwind shade colors and the map's color choices, 6 the space kept
 // where ideas were deleted, 7 the map's connection style, 8 ideas that stand
-// for other maps; earlier apps cannot read them, so they report the version
-// instead of damage.
-export const PROJECT_FILE_VERSION = 8;
+// for other maps, 9 the map's own id; earlier apps cannot read them, so they
+// report the version instead of damage.
+export const PROJECT_FILE_VERSION = 9;
 export const PROJECT_FILE_MAX_BYTES = 10 * 1024 * 1024;
 export const PROJECT_FILE_MAX_DEPTH = 100;
 
@@ -56,7 +56,13 @@ export interface ViewportPreference {
 export interface ProjectFile {
   format: typeof PROJECT_FILE_FORMAT;
   version: typeof PROJECT_FILE_VERSION;
-  project: { name: string; nodes: ProjectFileNode[] };
+  project: {
+    // The map's own id, so links to it from other backups still lead to it
+    // when both are imported. Backups before version 9 lack it.
+    id?: string;
+    name: string;
+    nodes: ProjectFileNode[];
+  };
   preferences?: {
     // Older backups say where the map was kept; maps now follow preferences.
     saving?: SavingPreferences;
@@ -135,6 +141,8 @@ const PortableProjectSchema = z
     format: z.literal(PROJECT_FILE_FORMAT),
     version: z.literal(PROJECT_FILE_VERSION),
     project: z.strictObject({
+      // An id that isn't a map id is dropped: the map imports under a new one.
+      id: z.string().refine(isProjectId).optional().catch(undefined),
       name: z
         .string()
         .refine((name) => name.trim().length > 0, "Project name is required.")
@@ -210,6 +218,7 @@ function checkedFile(value: unknown): ProjectFile {
 export function projectFileFromContent(
   content: DocumentView,
   preferences?: ProjectFile["preferences"],
+  id?: string,
 ): ProjectFile {
   const anchor = preferences?.anchor;
   const localPreferences = {
@@ -227,6 +236,7 @@ export function projectFileFromContent(
     format: PROJECT_FILE_FORMAT,
     version: PROJECT_FILE_VERSION,
     project: {
+      ...(id && { id }),
       name: content.name,
       nodes: projectForest(content),
     },
@@ -237,8 +247,9 @@ export function projectFileFromContent(
 export function serializeProjectFile(
   content: DocumentView,
   preferences?: ProjectFile["preferences"],
+  id?: string,
 ): string {
-  const file = projectFileFromContent(content, preferences);
+  const file = projectFileFromContent(content, preferences, id);
   const json = `${JSON.stringify(file, null, 2)}\n`;
   if (new TextEncoder().encode(json).length > PROJECT_FILE_MAX_BYTES)
     throw new ProjectFileError("Project file exceeds the 10 MiB size limit.");
@@ -265,7 +276,9 @@ export function parseProjectFile(json: string): ProjectFile {
   const header = value as { format?: unknown; version?: unknown };
   if (header.format !== PROJECT_FILE_FORMAT)
     throw new ProjectFileError("File is not a Mindgrab project.");
-  if (![3, 4, 5, 6, 7, PROJECT_FILE_VERSION].includes(header.version as number))
+  if (
+    ![3, 4, 5, 6, 7, 8, PROJECT_FILE_VERSION].includes(header.version as number)
+  )
     throw new ProjectFileError(
       `Unsupported Mindgrab project version: ${String(header.version)}.`,
     );
@@ -324,7 +337,8 @@ export function prepareProjectImport(input: ProjectFile) {
       },
     }),
   };
-  return { content, preferences };
+  // The map's own id, which the import keeps when it is free.
+  return { content, preferences, id: file.project.id };
 }
 
 export function exportProjectDocument(
@@ -332,7 +346,7 @@ export function exportProjectDocument(
   preferences?: ProjectFile["preferences"],
 ) {
   // Rust returns a detached view synchronously before any awaits.
-  return serializeProjectFile(doc.view(), preferences);
+  return serializeProjectFile(doc.view(), preferences, doc.id);
 }
 
 type OpenFilePicker = (options: {
@@ -403,7 +417,10 @@ export function writeProjectFile(fileName: string, json: string) {
   );
 }
 
-export function writeMarkdownFile(fileName: string, markdown: string) {
+export function writeMarkdownFile(
+  fileName: string,
+  markdown: string | Promise<string>,
+) {
   return writeFile(
     `${safeFileName(fileName)}.md`,
     markdown,
@@ -432,7 +449,16 @@ export function writeImageFile(
 interface OutlineNode {
   id: string;
   note?: string;
+  // The map a map idea stands for.
+  map?: string;
   next?: readonly OutlineNode[];
+}
+
+// What an outline says about a linked map: its current name, and its
+// view-only link when it has one.
+export interface MarkdownMapLink {
+  name: string;
+  url?: string;
 }
 
 export function projectMarkdown(
@@ -440,9 +466,12 @@ export function projectMarkdown(
   roots: readonly OutlineNode[],
   text: (id: string) => string,
   note?: (id: string) => string,
+  // A linked map that is gone or not read yet is left out: its idea is
+  // written as plain text.
+  linkedMap: (map: string) => MarkdownMapLink | undefined = () => undefined,
 ) {
   // The title is one heading line, whatever the name contains.
-  const title = name.replace(/\s*[\r\n]+\s*/g, " ").trim() || "Untitled map";
+  const title = oneLine(name) || "Untitled map";
   const lines = [`# ${escapeMarkdown(title)}`, ""];
   const visit = (nodes: readonly OutlineNode[], depth: number) => {
     for (const node of nodes) {
@@ -450,7 +479,10 @@ export function projectMarkdown(
       const [first = "", ...rest] = (text(node.id).trim() || "New idea").split(
         /\r?\n/,
       );
-      lines.push(`${indent}- ${escapeMarkdown(first)}`);
+      const map = node.map === undefined ? undefined : linkedMap(node.map);
+      lines.push(
+        `${indent}- ${map ? mapItem(first, map) : escapeMarkdown(first)}`,
+      );
       for (const line of rest)
         lines.push(`${indent}  ${escapeMarkdown(line)}`.trimEnd());
       const details = note ? note(node.id) : node.note;
@@ -462,6 +494,20 @@ export function projectMarkdown(
   };
   visit(roots, 0);
   return `${lines.join("\n")}\n`;
+}
+
+const oneLine = (value: string) => value.replace(/\s*[\r\n]+\s*/g, " ").trim();
+
+// A map idea links to its map's view-only link when it has one:
+// `[Cooking](https://…/s/…)`. Otherwise an arrow names the map, unless the
+// idea's text already does: `Cooking → Recipes`, or `Recipes →`.
+function mapItem(text: string, map: MarkdownMapLink) {
+  if (map.url)
+    return `[${text.trim().replace(/[\\[\]]/g, "\\$&")}](${map.url})`;
+  const mapName = oneLine(map.name);
+  return mapName.toLocaleLowerCase() === text.trim().toLocaleLowerCase()
+    ? `${escapeMarkdown(text)} →`
+    : `${escapeMarkdown(text)} → ${mapName}`;
 }
 
 // Leading headings, quotes, bullets, checkboxes and numbers would change the

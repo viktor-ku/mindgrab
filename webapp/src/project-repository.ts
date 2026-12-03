@@ -1069,13 +1069,38 @@ export class ProjectRepository {
     return this.#createFromSeed(id, seed);
   }
 
-  // Imports complete validated content as one update under a fresh project UUID.
-  async importContent(content: DocumentView) {
-    const id = crypto.randomUUID();
+  // Imports complete validated content as one update. It keeps `id`, the id
+  // its backup names, when no map here has that id, so links to it from
+  // other imported maps still lead to it; otherwise, as for a copy of a map
+  // still here, it takes a fresh UUID.
+  async importContent(content: DocumentView, id?: string) {
+    if (id && !(await this.hasProject(id)))
+      try {
+        return await this.#importAs(id, content);
+      } catch (error) {
+        // Another tab took the id meanwhile.
+        if (!(error instanceof ProjectExistsError)) throw error;
+      }
+    return this.#importAs(crypto.randomUUID(), content);
+  }
+
+  async #importAs(id: string, content: DocumentView) {
     const seed = importProjectDocument(id, content);
     return Object.assign(await this.#createFromSeed(id, seed, true), {
       importedIds: seed.importedIds,
     });
+  }
+
+  // Whether this repository has a map with this id in any form: listed,
+  // stored, open, being imported, or reserved for a claimed copy.
+  async hasProject(id: string) {
+    this.#assertOpen();
+    return (
+      this.#pendingImports.has(id) ||
+      this.#memoryEntries.has(id) ||
+      !!(await this.#catalog.get(id)) ||
+      (await this.#exists(id))
+    );
   }
 
   // Whether a map with this id is open here or stored in this browser.

@@ -15,6 +15,7 @@ import { createServer } from "vite";
 import type { ProjectDocument } from "../webapp/src/project-document";
 import type { User } from "../webapp/src/auth-session";
 import { openProjectDocument } from "../webapp/src/project-document";
+import { PROJECT_FILE_VERSION } from "../webapp/src/project-import-export";
 import type { AccountHarness } from "./accounts-harness";
 import { preferenceKey } from "../webapp/src/preferences";
 import type {
@@ -623,6 +624,112 @@ test("a UUID owned elsewhere is copied to a new UUID without merging unrelated c
   expect(marker?.targetId).toBe(replacement);
   expect(marker?.phase).toBe("complete");
   await expectSilence();
+});
+
+test("a map copied to a new UUID keeps the links to it from the other copies", async () => {
+  await rename("Recipes");
+  const recipes = await call("id");
+  await projectMenu("New map");
+  await eventually(async () => (await call("id")) !== recipes, "a new map");
+  await rename("Home");
+  const home = await call("id");
+  const idea = page.locator("[data-node-id]").first();
+  await idea.click();
+  await page.keyboard.press("Alt+l");
+  const picker = page.getByRole("dialog", { name: "Choose a map" });
+  await picker
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Recipes");
+  await picker.getByRole("option", { name: /^Recipes/ }).click();
+  await page.locator('[data-map-link="ready"]').waitFor();
+  // Recipes' UUID is another account's, so its copy takes a new one.
+  backend.projects.set(recipes, {
+    ownerId: B.id,
+    doc: openProjectDocument(recipes),
+  });
+  await login();
+  await claimed(home);
+  await claimed(recipes);
+  const replacement = (await call("catalog", "anonymous", true)).find(
+    (entry) => entry.id === recipes,
+  )?.claim?.targetId;
+  expect(replacement).toBeDefined();
+  expect(replacement).not.toBe(recipes);
+  // Home's copy links to Recipes' copy, and says so.
+  expect(await call("id")).toBe(home);
+  await page.locator('[data-map-link="ready"]').waitFor();
+  expect(await page.locator(".map-idea-subtitle").textContent()).toBe(
+    "Recipes",
+  );
+  await cloudSaved();
+  await eventually(
+    async () =>
+      backend.projects
+        .get(home)
+        ?.doc.view()
+        .nodes.some((node) => node.map === replacement) ?? false,
+    "the new link to reach the cloud",
+  );
+  await expectSilence();
+});
+
+test("an imported backup keeps its map's id in the account, unless another account owns it", async () => {
+  await login();
+  const backup = (id: string) =>
+    JSON.stringify({
+      format: "mindgrab-project",
+      version: PROJECT_FILE_VERSION,
+      project: {
+        id,
+        name: "Imported",
+        nodes: [{ id: "root", text: "Root", color: "slate", children: [] }],
+      },
+    });
+  const upload = async (json: string) => {
+    await page.evaluate(() =>
+      Object.defineProperty(window, "showOpenFilePicker", {
+        value: undefined,
+        configurable: true,
+      }),
+    );
+    const previous = await call("id");
+    const chooser = page.waitForEvent("filechooser");
+    await projectMenu("Import backup");
+    await (await chooser).setFiles({
+      name: "map.mindgrab.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(json),
+    });
+    await eventually(async () => (await call("id")) !== previous, "import");
+    await cloudSaved();
+    return call("id");
+  };
+  const free = crypto.randomUUID();
+  expect(await upload(backup(free))).toBe(free);
+  expect(backend.projects.get(free)?.ownerId).toBe(A.id);
+  // Another account's id gives way before the copy is stored, so the copy
+  // saves to the cloud under its own.
+  const taken = crypto.randomUUID();
+  backend.projects.set(taken, {
+    ownerId: B.id,
+    doc: openProjectDocument(taken),
+  });
+  const copy = await upload(backup(taken));
+  expect(copy).not.toBe(taken);
+  expect(backend.projects.get(taken)?.ownerId).toBe(B.id);
+  expect(backend.projects.get(copy)?.ownerId).toBe(A.id);
+  // A map the account has already: a copy, under a new id.
+  const again = await upload(backup(free));
+  expect(again).not.toBe(free);
+  expect(backend.projects.get(again)?.ownerId).toBe(A.id);
+  // Nothing but the imports themselves to report.
+  const messages = await page.evaluate(() => window.accountHarness.messages());
+  expect(
+    messages.filter(
+      (text) =>
+        !text.startsWith("Saved locally") && !text.startsWith("Imported"),
+    ),
+  ).toEqual([]);
 });
 
 test("logout from another tab fences a delayed getMe response and survives a stale server cookie", async () => {

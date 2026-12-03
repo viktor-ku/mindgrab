@@ -10,12 +10,15 @@ import type {
   ProjectFileNode,
 } from "../src/project-import-export";
 import {
+  exportProjectDocument,
   PROJECT_FILE_VERSION,
   parseProjectFile,
   prepareProjectImport,
   projectFileFromContent,
+  projectMarkdown,
   serializeProjectFile,
 } from "../src/project-import-export";
+import { parseOutline } from "../src/outline-text";
 
 const leaf = (id: string, text = id): ProjectFileNode => ({
   id,
@@ -199,4 +202,116 @@ test("a backup keeps which map each map idea stands for, and drops bad links", (
   } finally {
     plain.destroy();
   }
+});
+
+test("a backup names its map's id, and older or damaged ids import without one", () => {
+  const id = crypto.randomUUID();
+  const doc = importProjectDocument(
+    id,
+    prepareProjectImport(file([leaf("root")])).content,
+  );
+  try {
+    const json = exportProjectDocument(doc);
+    expect(JSON.parse(json).project.id).toBe(id);
+    const parsed = parseProjectFile(json);
+    expect(parsed.project.id).toBe(id);
+    expect(prepareProjectImport(parsed).id).toBe(id);
+    // Content alone has no id to name.
+    expect(serializeProjectFile(doc.view())).not.toContain(id);
+  } finally {
+    doc.destroy();
+  }
+  // A version 8 backup has none, and imports under a fresh id.
+  const older = parseProjectFile(
+    JSON.stringify({ ...file([leaf("root")]), version: 8 }),
+  );
+  expect(older.version).toBe(PROJECT_FILE_VERSION);
+  expect(prepareProjectImport(older).id).toBeUndefined();
+  // An id that isn't a map id is dropped, not the backup.
+  for (const bad of ["not-a-map", 7, ""]) {
+    const damaged = file([leaf("root")]);
+    const value = {
+      ...damaged,
+      project: { ...damaged.project, id: bad },
+    };
+    const parsed = parseProjectFile(JSON.stringify(value));
+    expect(parsed.project.id).toBeUndefined();
+    expect(prepareProjectImport(parsed).id).toBeUndefined();
+  }
+});
+
+test("an outline links map ideas to their maps' share links, or names the maps", () => {
+  const roots = [
+    {
+      id: "root",
+      next: [
+        { id: "cooking", map: "recipes" },
+        { id: "shared", map: "trips" },
+        { id: "same", map: "recipes" },
+        { id: "gone", map: "deleted" },
+        { id: "odd", map: "odd-map" },
+      ],
+    },
+  ];
+  const texts: Record<string, string> = {
+    root: "Home",
+    cooking: "Cooking",
+    shared: "Trips [2026]\nSecond line",
+    same: "recipes",
+    gone: "Old map",
+    odd: "- Plans",
+  };
+  const maps: Record<string, { name: string; url?: string }> = {
+    recipes: { name: "Recipes" },
+    trips: { name: "Trips", url: "https://mindgrab.app/s/abc123" },
+    "odd-map": { name: "Weekly\nplans" },
+  };
+  const markdown = projectMarkdown(
+    "Home",
+    roots,
+    (id) => texts[id],
+    undefined,
+    (map) => maps[map],
+  );
+  expect(markdown).toBe(
+    [
+      "# Home",
+      "",
+      "- Home",
+      "  - Cooking → Recipes",
+      "  - [Trips \\[2026\\]](https://mindgrab.app/s/abc123)",
+      "    Second line",
+      "  - recipes →",
+      "  - Old map",
+      "  - \\- Plans → Weekly plans",
+      "",
+    ].join("\n"),
+  );
+  // Pasted back, each map idea is one plain idea in its place.
+  expect(parseOutline(markdown)).toEqual([
+    {
+      text: "Home",
+      children: [
+        {
+          text: "Home",
+          children: [
+            { text: "Cooking → Recipes", children: [] },
+            {
+              text: "[Trips \\[2026\\]](https://mindgrab.app/s/abc123)",
+              children: [{ text: "Second line", children: [] }],
+            },
+            { text: "recipes →", children: [] },
+            { text: "Old map", children: [] },
+            { text: "- Plans → Weekly plans", children: [] },
+          ],
+        },
+      ],
+    },
+  ]);
+});
+
+test("without linked maps, an outline writes map ideas as plain ideas", () => {
+  expect(
+    projectMarkdown("Home", [{ id: "a", map: "recipes" }], () => "Cooking"),
+  ).toBe("# Home\n\n- Cooking\n");
 });

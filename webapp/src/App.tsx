@@ -10,6 +10,7 @@ import { MAP_IMAGE_PADDING } from "./map-image";
 import {
   createMutation,
   createQuery,
+  queryOptions,
   useQueryClient,
 } from "@tanstack/solid-query";
 import {
@@ -158,6 +159,7 @@ import {
   MinusIcon,
   MoreIcon,
   NoteIcon,
+  LinkIcon,
   OpenMapIcon,
   OutlineIcon,
   PlusIcon,
@@ -169,6 +171,7 @@ import {
   UnfoldIcon,
 } from "./icons";
 import { searchNodes } from "./search";
+import { shareUrl } from "./shared-project";
 import { AccountControls } from "./AccountControls";
 import {
   analyticsEnabled,
@@ -287,6 +290,21 @@ function storeFlag(key: string, value: boolean) {
 }
 
 const OUTLINE_KEY = "mindgrab:outline-open";
+
+// Text with the part a search matched marked, when it matched there.
+function Marked(props: { text: string; match?: [number, number] }) {
+  return (
+    <Show when={props.match} fallback={props.text}>
+      {(match) => (
+        <>
+          {props.text.slice(0, match()[0])}
+          <mark>{props.text.slice(match()[0], match()[1])}</mark>
+          {props.text.slice(match()[1])}
+        </>
+      )}
+    </Show>
+  );
+}
 
 function NodeEditor(props: {
   doc: ProjectDocument;
@@ -2862,6 +2880,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           (id) => view().text(id),
           searchQuery(),
           SEARCH_LIMIT + 1,
+          // A map idea's card shows its map's name, so search finds it by
+          // that name too.
+          (id) => {
+            const map = view().map(id);
+            const look = map === undefined ? undefined : mapLook(map);
+            return look?.kind === "ready" ? look.name : undefined;
+          },
         )
       : [],
   );
@@ -3177,15 +3202,60 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     setShowImage(true);
   }
 
+  // The view-only links of the maps an outline links to, by map id. They
+  // exist only in this account's cloud; without one, or when they can't be
+  // read, the outline names the maps instead.
+  async function linkedShareLinks(
+    ownerId: number | undefined,
+    cloud: boolean,
+    ids: string[],
+  ) {
+    if (!ownerId || !cloud || !ids.length) return new Map<string, string>();
+    try {
+      return await queryClient.fetchQuery({
+        queryKey: ["share-links", ownerId, ids] as const,
+        queryFn: ({ signal }) =>
+          new LoroApi(undefined, undefined, ownerId, queryClient).shareLinks(
+            ids,
+            signal,
+          ),
+      });
+    } catch {
+      return new Map<string, string>();
+    }
+  }
   async function exportMarkdown() {
     finishWriting();
     finishProjectName();
-    try {
-      const name = view().name();
-      await writeMarkdownFile(
+    const current = view();
+    const name = current.name();
+    const roots = forest();
+    const ids = current.maps();
+    const owner = activeOwner();
+    const ownerId = signedInId();
+    const cloud = saving().cloud;
+    // The save dialog opens straight away, while the press still counts as
+    // one; the outline is written once the linked maps are read.
+    const markdown = (async () => {
+      const looks = ids.length
+        ? await queryClient.ensureQueryData(mapLooksOptions(owner, ids))
+        : new Map<string, MapIdeaLook>();
+      const links = await linkedShareLinks(ownerId, cloud, ids);
+      return projectMarkdown(
         name,
-        projectMarkdown(name, forest(), (id) => view().text(id)),
+        roots,
+        (id) => current.text(id),
+        undefined,
+        (map) => {
+          const look = looks.get(map);
+          if (look?.kind !== "ready") return undefined;
+          const token = links.get(map);
+          return { name: look.name, ...(token && { url: shareUrl(token) }) };
+        },
       );
+    })();
+    try {
+      await writeMarkdownFile(name, markdown);
       showNotice({ message: `Exported “${truncate(name, 40)}” as an outline` });
       track("project_exported", {
         format: "markdown",
@@ -3509,12 +3579,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Map ideas: ideas that stand for another map. The open map's repository
   // holds the maps they link to; their names come from its catalog and their
   // shapes from what each map holds.
-  const mapLooksQuery = createQuery(() => {
-    const owner = activeOwner();
-    const ids = view().maps();
-    return {
+  const mapLooksOptions = (owner: ProjectRepository, ids: string[]) =>
+    queryOptions({
       queryKey: ["map-looks", owner.names.catalog, ids] as const,
       queryFn: () => readMapLooks(owner, ids),
+    });
+  const mapLooksQuery = createQuery(() => {
+    const ids = view().maps();
+    return {
+      ...mapLooksOptions(activeOwner(), ids),
       enabled: ids.length > 0,
       staleTime: 0,
       // A linked map edited in another tab changes its shape without a
@@ -4782,6 +4855,41 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     }
   }
 
+  // The id an imported map keeps, so links to it from other imported maps
+  // still lead to it: its backup's, while no map here has it. An account's
+  // map registers it in the cloud first, as a claimed copy does, so an id
+  // another account owns, or one the account's cloud has for another map
+  // not on this device, gives way to a fresh one. `release` gives a
+  // registration back when the map ends up under another id after all.
+  async function importId(
+    owner: ProjectRepository,
+    id: string | undefined,
+  ): Promise<{ id: string; release?: () => Promise<void> } | undefined> {
+    if (!id || (await owner.hasProject(id))) return;
+    if (owner.scope.namespace === ANONYMOUS_NAMESPACE) return { id };
+    const ownerId = activeUserId;
+    if (!ownerId || owner.scope.namespace !== accountNamespace(ownerId)) return;
+    // A map kept out of the cloud must not register, so it can't be checked.
+    if (!savingOf(resolvePreferences(await owner.preferences.levels(id))).cloud)
+      return;
+    const api = new LoroApi(undefined, undefined, ownerId, queryClient);
+    const signal = AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS);
+    try {
+      const listed = await api.list(signal);
+      if (listed.some((project) => project.projectId === id)) return;
+      await api.register(id, signal);
+    } catch {
+      return;
+    }
+    return {
+      id,
+      release: () =>
+        api
+          .remove(id, AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS))
+          .catch(() => {}),
+    };
+  }
+
   async function performImportProjectFromFile() {
     finishWriting();
     const owner = repository;
@@ -4794,14 +4902,34 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         );
       const imported = parseProjectFile(await file.text());
       if (owner !== repository || disposed) return;
-      const { content, preferences } = prepareProjectImport(imported);
+      const { content, preferences, id } = prepareProjectImport(imported);
       await activeHandle?.flush();
       if (owner !== repository || disposed) return;
       if (!activeHandle && doc().version() !== draftVersion) {
         await adoptDraft(owner);
         if (owner !== repository || disposed) return;
       }
-      const handle = await owner.importContent(content);
+      const kept = await importId(owner, id);
+      if (owner !== repository || disposed) {
+        await kept?.release?.();
+        return;
+      }
+      const handle = await owner
+        .importContent(content, kept?.id)
+        .catch(async (error: unknown) => {
+          await kept?.release?.();
+          throw error;
+        });
+      // A map that took its registered id records it; one that could not
+      // gives it back. Unrecorded, its sync registers it again, harmlessly.
+      if (kept?.release) {
+        if (handle.id !== kept.id) await kept.release();
+        else
+          await owner
+            .markCloudAttempted(handle.id)
+            .then(() => owner.markRegistered(handle.id))
+            .catch(() => {});
+      }
       if (owner !== repository || disposed) {
         await handle.close();
         return;
@@ -6762,12 +6890,21 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       })}
                     >
                       <span class="block truncate text-sm text-stone-800">
-                        {result.text.slice(0, result.match[0])}
-                        <mark>
-                          {result.text.slice(result.match[0], result.match[1])}
-                        </mark>
-                        {result.text.slice(result.match[1])}
+                        <Marked
+                          text={result.text || "New idea"}
+                          match={result.match}
+                        />
                       </span>
+                      <Show when={result.map}>
+                        {(map) => (
+                          <span class="flex items-center gap-1 text-xs text-stone-500">
+                            <LinkIcon class="size-3 shrink-0" />
+                            <span class="min-w-0 truncate">
+                              <Marked text={map().name} match={map().match} />
+                            </span>
+                          </span>
+                        )}
+                      </Show>
                       <Show when={result.path.length}>
                         <span class="block truncate text-xs text-stone-500">
                           {/* The nearest parents matter most; earlier ones collapse. */}
