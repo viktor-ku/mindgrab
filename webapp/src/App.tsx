@@ -3959,21 +3959,28 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }
   // The map a trail step leads back to was deleted, here or in another tab:
   // there is no way back along the trail, and it says so.
-  async function trailGone(step: MapTrailStep) {
+  // `history`: reached by Back, which then goes on past its entry, so the
+  // notice only says it was deleted.
+  async function trailGone(step: MapTrailStep, history = false) {
     if (!(await step.owner.isDeleted(step.from).catch(() => false)))
       return false;
     if (mapTrail().at(-1) === step) {
       setMapTrail([]);
+      const name = `“${truncate(trailName(step), 40)}”`;
       showNotice({
-        message: `“${truncate(trailName(step), 40)}” was deleted, so there is no way back to it`,
+        message: history
+          ? `${name} was deleted`
+          : `${name} was deleted, so there is no way back to it`,
       });
+      // The trail's button, which had the keys, is gone.
+      if (!history) canvas.focus({ preventScroll: true });
     }
     return true;
   }
   async function backAlongTrail(address: AddressMode) {
     const step = mapTrail().at(-1);
     if (!step || openMutation.isPending) return;
-    if (await trailGone(step)) return;
+    if (await trailGone(step, address === "none")) return;
     if (mapTrail().at(-1) !== step || openMutation.isPending) return;
     // The step stays until its map is open, so a failed open can be tried
     // again; the trail drops it once the map it led to is left.
@@ -4738,6 +4745,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           if (menuOpen()) setMenuOpen(false);
           // An idea's menu, too: its items would act on the new map.
           if (contextMenu()) setContextMenu(undefined);
+          // A search belongs to its map; Esc there would bring back the
+          // view of the map it began on.
+          if (searchOpen()) {
+            searchReturn = undefined;
+            batch(() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+            });
+          }
         });
       },
       { defer: true },

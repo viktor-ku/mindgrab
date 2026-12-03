@@ -646,8 +646,9 @@ test("Back onto a map deleted in another tab says so, and leaves no trail to it"
   await other.waitForFunction((id) => window.harness.projectId() !== id, home);
   await other.close();
 
+  // Back goes on past it, saying why, and leaves no trail to it.
   await page.goBack();
-  await notice("“Home” was deleted, so there is no way back to it").waitFor();
+  await notice(/^“Home” was deleted$/).waitFor();
   expect(await trail().count()).toBe(0);
   expect(await call("projectId")).toBe(recipes);
   expect(await page.getByText("This map was deleted.").count()).toBe(0);
@@ -876,4 +877,28 @@ test("a shared map stays readable while its linked maps can't be looked up", asy
     .getByRole("button", { name: "Retry" })
     .waitFor({ timeout: 20_000 });
   expect(await idea("Cooking").isVisible()).toBe(true);
+});
+
+test("keys reach a shared map at once after Ctrl+Enter and after Back", async () => {
+  await sharedMaps();
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  await idea("Cooking").click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await sharedAt("recipes-link");
+  await idea("Soups").waitFor();
+  const canvasFocused = () =>
+    page.evaluate(() =>
+      document.activeElement?.classList.contains("map-canvas"),
+    );
+  expect(await canvasFocused()).toBe(true);
+  await page.goBack();
+  await sharedAt("home-link");
+  await page.waitForSelector('[data-node-id][data-selected="true"]');
+  expect(await canvasFocused()).toBe(true);
+  // So Ctrl+Enter opens the selected idea's map again, with no click first.
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await sharedAt("recipes-link");
 });

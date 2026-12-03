@@ -21,10 +21,13 @@ export const appSearchSchema = z.looseObject({
   // ids this browser lists are ever opened.
   map: z
     .preprocess(
-      // An address may repeat it (the first counts) or read it as a number.
+      // An address may repeat it (the first counts), and the router reads
+      // JSON-like values (7, true, {}) as such: still a map asked for.
       (value) => {
         const first = Array.isArray(value) ? value[0] : value;
-        return typeof first === "number" ? String(first) : first;
+        return first === undefined || first === "" || typeof first === "string"
+          ? first
+          : JSON.stringify(first);
       },
       z
         .string()

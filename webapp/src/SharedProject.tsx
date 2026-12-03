@@ -14,7 +14,7 @@ import { makeEventListener } from "@solid-primitives/event-listener";
 import { debounce } from "@solid-primitives/scheduled";
 import { createQueries, createQuery } from "@tanstack/solid-query";
 import { type HistoryState, useRouter } from "@tanstack/solid-router";
-import { QUICK_RETRIES, saveRetryDelay } from "./query-client";
+import { QUICK_RETRIES, queryClient, saveRetryDelay } from "./query-client";
 import { Node } from "./App";
 import { track } from "./analytics";
 import {
@@ -542,9 +542,26 @@ export function SharedProject(props: { token: string }) {
 
   // Opens a linked shared map in a new history entry, after keeping this
   // map's look in its own entry for the way back.
+  // The linked map is read before its page opens, so it shows at once
+  // rather than after an empty frame; one that can't be read opens to say
+  // why.
   function openShared(map: SharedMap) {
     if (map.token === props.token) return;
     const here = router.history.location;
+    void queryClient
+      .prefetchQuery({
+        queryKey: ["shared-project", map.token],
+        queryFn: ({ signal }) => fetchSharedProject(map.token, signal),
+        staleTime: 5000,
+        gcTime: 5 * 60_000,
+      })
+      .then(() => {
+        // Moved on meanwhile (Back, another map): this open is stale.
+        if (router.history.location.href !== here.href) return;
+        go(map, here);
+      });
+  }
+  function go(map: SharedMap, here: typeof router.history.location) {
     router.history.replace(here.href, {
       sharedTrail: trail,
       sharedLook: {
@@ -655,6 +672,14 @@ export function SharedProject(props: { token: string }) {
     setPanning(false);
   }
 
+  // Each shared map mounts afresh (a new link, Back, the trail): the keys
+  // go to it, as they went to the map it replaced, unless something else
+  // has them.
+  onMount(() => {
+    const active = document.activeElement;
+    if (!active || active === document.body)
+      canvas.focus({ preventScroll: true });
+  });
   onMount(() => {
     const wheel = (e: WheelEvent) => {
       if (e.target instanceof Element && e.target.closest("[data-toolbar]"))
