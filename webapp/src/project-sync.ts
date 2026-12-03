@@ -3,7 +3,12 @@ import type { QueryClient } from "@tanstack/solid-query";
 import { backendEndpoint } from "./backend";
 import { LoroApi, decodeBase64, SyncError } from "./loro-api";
 import type { CloudSnapshot } from "./loro-api";
-import { ORIGIN, openProjectDocument } from "./project-document";
+import {
+  isProjectId,
+  ORIGIN,
+  openProjectDocument,
+  projectName,
+} from "./project-document";
 import type { ProjectDocument } from "./project-document";
 import type {
   CloudMarker,
@@ -116,6 +121,10 @@ export interface SyncOptions {
   // The revision a listing just reported for the map. A map whose marker
   // names it is not read before uploading.
   revision?: string;
+  // The map was deleted on another device, and the changes made here that
+  // the cloud never got are kept in a new map: the deleted map's name, and
+  // the new map's.
+  onKept?: (name: string, kept: { id: string; name: string }) => void;
 }
 const unavailable = () =>
   new SyncError("Cloud saving is unavailable. Retrying…");
@@ -184,6 +193,10 @@ export class ProjectSync {
   #listed?: string;
   #paused = false;
   #authPaused = false;
+  // Set when the socket said the map is unavailable and a read was forced;
+  // cleared by the next notification, so a socket that keeps closing falls
+  // back to reconnecting at most once a second.
+  #forced = false;
   #status: CloudStatus = { status: "saving" };
   readonly #stopSaving: () => void;
   constructor(
@@ -368,8 +381,9 @@ export class ProjectSync {
     const kept = unsaved(doc, this.#committed)
       ? await this.repository.keep(id, doc)
       : undefined;
-    await this.repository.remove(id, { elsewhere: true, kept });
+    await this.repository.remove(id, { elsewhere: true, kept: kept?.id });
     this.#setStatus({ status: "disabled" });
+    if (kept) this.#options.onKept?.(projectName(doc) ?? "", kept);
   }
   async #sync(signal: AbortSignal) {
     // A map deleted here, perhaps in another tab, is not saved again: that
@@ -576,6 +590,7 @@ export class ProjectSync {
     // the one sent on connect, its periodic repeat, or the echo of this
     // tab's own save.
     provider.on("sync", (_synced, revision) => {
+      this.#forced = false;
       if (revision === undefined || revision !== this.#cloud?.revision)
         this.#trigger(true);
     });
@@ -588,8 +603,14 @@ export class ProjectSync {
           status: event.reason === "Sign in again" ? "auth" : "blocked",
           message: event.reason,
         });
+      else if (this.#options.manual) return;
+      // Read at once, even right after a sync: the map is likely deleted.
+      else if (event.code === 1008 && !this.#forced) {
+        this.#forced = true;
+        this.#trigger(true);
+      }
       // Reconnect through a sync, at most once a second.
-      else if (!this.#options.manual)
+      else
         void this.api.queryClient.prefetchQuery({
           ...this.#queryOptions(),
           staleTime: 1000,
@@ -621,15 +642,24 @@ export async function discoverProjects(
   signal: AbortSignal,
   stalled?: string,
 ) {
+  // Read before the listing: a map whose cloud copy was deleted before the
+  // listing was asked for, yet is in it, was restored since (a backup
+  // imported under its id). Its mark goes, and it comes back here. A map
+  // whose cloud copy is still to be deleted stays deleted: a listing read
+  // before the delete still names it.
+  const deleted = await repository.deleted();
   const projects = await api.list(signal);
   const listed = new Map(
     projects.map((project) => [project.projectId, project.revision]),
   );
+  for (const project of projects)
+    if (deleted.get(project.projectId)?.cloud === false) {
+      await repository.unmarkDeleted(project.projectId);
+      deleted.delete(project.projectId);
+    }
   const knownProjects = new Map(
     (await repository.list()).map((entry) => [entry.id, entry]),
   );
-  // A listing read before a map was deleted here still names it.
-  const deleted = await repository.deleted();
   // One map that cannot be stored or read must not hold back the others. The
   // first such failure is handed back for the caller to report afterwards.
   let unreadable: unknown;
@@ -670,14 +700,50 @@ export async function discoverProjects(
   return { listed, unreadable };
 }
 
+// Downloads one of the account's maps this device does not have yet, such as
+// one just made on another device, before it is called missing. Whether the
+// map is here now: false when the account has no such map, or none with a
+// document yet, and for a map deleted here.
+export async function fetchCloudProject(
+  repository: ProjectRepository,
+  api: LoroApi,
+  id: string,
+  signal: AbortSignal,
+) {
+  if (!isProjectId(id) || (await repository.isDeleted(id))) return false;
+  if ((await repository.list()).some((entry) => entry.id === id)) return true;
+  let snapshot: CloudSnapshot;
+  try {
+    snapshot = await api.snapshot(id, signal);
+  } catch (error) {
+    if (
+      error instanceof SyncError &&
+      (error.code === "project_not_found" || error.code === "project_deleted")
+    )
+      return false;
+    throw error;
+  }
+  if (!snapshot.data) return false;
+  const handle = await importCloudProject(
+    repository,
+    api,
+    id,
+    signal,
+    snapshot,
+  );
+  await handle.close();
+  return true;
+}
+
 // Stores one cloud project locally, marks it registered and leaves it open.
 async function importCloudProject(
   repository: ProjectRepository,
   api: LoroApi,
   id: string,
   signal: AbortSignal,
+  read?: CloudSnapshot,
 ) {
-  const snapshot = await api.snapshot(id, signal);
+  const snapshot = read ?? (await api.snapshot(id, signal));
   signal.throwIfAborted();
   const data = decodeBase64(snapshot.data);
   // Inspect cloud preferences before opening any writable local database.
@@ -759,6 +825,8 @@ export class CloudWorkspace {
   readonly #abort = new AbortController();
   readonly #onStatus: (status: CloudStatus | undefined) => void;
   readonly #onCatalog: () => void;
+  // See `SyncOptions.onKept`; for the maps not open, whose syncs run here.
+  readonly #onKept?: SyncOptions["onKept"];
   #active?: ProjectSync;
   #background?: ProjectSync;
   readonly #queryKey: readonly string[];
@@ -772,6 +840,7 @@ export class CloudWorkspace {
     onCatalog: () => void,
     api?: LoroApi,
     queryClient?: QueryClient,
+    onKept?: SyncOptions["onKept"],
   ) {
     this.repository = repository;
     this.api =
@@ -784,6 +853,7 @@ export class CloudWorkspace {
       );
     this.#onStatus = onStatus;
     this.#onCatalog = onCatalog;
+    this.#onKept = onKept;
     this.#queryKey = [
       "cloud-workspace",
       repository.names.catalog,
@@ -828,6 +898,36 @@ export class CloudWorkspace {
     if (this.#authPaused || this.#abort.signal.aborted) return;
     void this.#observer.refetch({ cancelRefetch: false });
   }
+  // A pass now, rather than with the next poll: a map just made here is saved
+  // to the cloud at once.
+  refresh() {
+    if (this.#authPaused || this.#abort.signal.aborted) return;
+    void this.#observer.refetch({ cancelRefetch: false });
+  }
+  // Syncs one of the maps not open now, as a pass does, rather than with the
+  // next pass: a map peeked into shows changes, or leaves once it is deleted
+  // on another device, within moments.
+  async check(id: string) {
+    if (this.#authPaused || this.#abort.signal.aborted) return;
+    if (id === this.#active?.handle.id) return;
+    if (!(await this.repository.list()).some((entry) => entry.id === id))
+      return;
+    const handle = await this.repository.open(id, { remember: false });
+    const sync = new ProjectSync(handle, this.repository, {
+      api: this.api,
+      provider: silentProvider,
+      manual: true,
+      onKept: this.#onKept,
+    });
+    try {
+      await sync.syncNow();
+      if (sync.status.status === "auth")
+        this.#pauseForAuth(sync.status.message);
+    } finally {
+      sync.destroy();
+      await handle.close();
+    }
+  }
   // Deletes the cloud copies of maps just deleted here now, rather than with
   // the next pass, which retries any that fail.
   async deleteCloudCopies() {
@@ -869,6 +969,7 @@ export class CloudWorkspace {
             provider: silentProvider,
             manual: true,
             revision: discovered.listed.get(entry.id),
+            onKept: this.#onKept,
           });
           this.#background = sync;
           await sync.syncNow();
