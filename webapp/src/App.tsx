@@ -3983,6 +3983,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       else void backAlongTrail("push");
     })();
   }
+  // The notice Back left on passing a deleted map, for the open it goes on to.
+  let passedDeleted: { message: string; at: number } | undefined;
   // The map a trail step leads back to was deleted, here or in another tab:
   // there is no way back along the trail, and it says so.
   // `history`: reached by Back, which then goes on past its entry, so the
@@ -3993,11 +3995,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (mapTrail().at(-1) === step) {
       setMapTrail([]);
       const name = `“${truncate(trailName(step), 40)}”`;
-      showNotice({
-        message: history
-          ? `${name} was deleted`
-          : `${name} was deleted, so there is no way back to it`,
-      });
+      const message = history
+        ? `${name} was deleted`
+        : `${name} was deleted, so there is no way back to it`;
+      showNotice({ message });
+      // Back goes on to an earlier map, whose open keeps this said.
+      if (history) passedDeleted = { message, at: Date.now() };
       // The trail's button, which had the keys, is gone.
       if (!history) canvas.focus({ preventScroll: true });
     }
@@ -4365,17 +4368,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (unlink) setNodeMap(doc, idea, null);
       if (note) setNodeNote(doc, idea, note);
     };
+    // Nothing to copy changes nothing: a link to it stays a link.
     if (!entries.length) {
-      if (linked !== map) {
-        showNotice({
-          message: `“${name}” has only its central idea, so there is nothing to copy yet`,
-        });
-        return;
-      }
-      command(change);
       showNotice({
-        message: `“${name}” had only its central idea to copy, so this is a plain idea now`,
-        action: { label: "Undo", run: undo },
+        message: `“${name}” has only its central idea, so there is nothing to copy yet`,
       });
       return;
     }
@@ -4612,6 +4608,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     (banner ?? canvas).focus({ preventScroll: true });
   }
 
+  // What tells a map in Open map from others of its name.
+  const openMapDetail = (project: ReturnType<typeof savedProjects>[number]) =>
+    project.id === doc().id
+      ? "Open now"
+      : (twinLabel(project, savedProjects()) ??
+        `Created ${formatDate(project.createdAt)}`);
+
   async function performOpenProject({
     id,
     owner,
@@ -4632,7 +4635,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (state.status === "ready") {
         track("project_opened", { idea_count: details().size });
         setStorageMessage("");
-        showNotice({ message: `Opened “${truncate(state.view.name, 40)}”` });
+        const opened = `Opened “${truncate(state.view.name, 40)}”`;
+        const passed =
+          passedDeleted && Date.now() - passedDeleted.at < 5000
+            ? passedDeleted.message
+            : undefined;
+        passedDeleted = undefined;
+        showNotice({ message: passed ? `${passed}. ${opened}` : opened });
       } else setStorageMessage("Map is still loading.");
     } catch (error) {
       if (!owned(target) || disposed) return;
@@ -6622,7 +6631,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   type="button"
                   role={itemRole()}
                   class="menu-item"
-                  aria-label={`${project.name} · ${project.id.slice(0, 8)}`}
+                  aria-label={`${project.name} · ${openMapDetail(project)} · ${project.id.slice(0, 8)}`}
                   aria-current={project.id === doc().id ? "true" : undefined}
                   {...press(() => {
                     setMenuOpen(false);
@@ -6632,10 +6641,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   <span class="min-w-0 flex-1">
                     <span class="block truncate">{project.name}</span>
                     <span class="block text-[11px] font-normal text-stone-500">
-                      {project.id === doc().id
-                        ? "Open now"
-                        : (twinLabel(project, savedProjects()) ??
-                          `Created ${formatDate(project.createdAt)}`)}
+                      {openMapDetail(project)}
                     </span>
                   </span>
                 </button>
@@ -7478,9 +7484,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               data-toolbar
               class="notice pointer-events-none flex min-w-0 items-center gap-3 cursor-default"
             >
-              {/* Two lines on a narrow screen rather than one cut short:
-                  the end of a notice often says what changed. */}
-              <span class="min-w-0 line-clamp-2">{current().message}</span>
+              {/* Up to three lines on a narrow screen rather than one cut
+                  short: the end of a notice often says what to do. */}
+              <span class="min-w-0 line-clamp-3">{current().message}</span>
               <Show when={current().action}>
                 {(action) => (
                   <button

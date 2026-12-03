@@ -654,6 +654,33 @@ test("Back onto a map deleted in another tab says so, and leaves no trail to it"
   expect(await page.getByText("This map was deleted.").count()).toBe(0);
 });
 
+test("Back past a deleted map to an earlier one keeps saying it was deleted", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const fallback = await newMap("Fallback");
+  await openMap(home);
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${home}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction((id) => window.harness.projectId() === id, home);
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction((id) => window.harness.projectId() !== id, home);
+  await other.close();
+
+  await page.goBack();
+  await opened(fallback.id);
+  await notice("“Home” was deleted. Opened “Fallback”").waitFor();
+});
+
 test("one Back passes every deleted map in a row", async () => {
   const { home } = await twoMaps();
   const b = await newMap("Bravo");

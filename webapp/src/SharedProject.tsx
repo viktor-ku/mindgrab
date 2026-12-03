@@ -528,7 +528,7 @@ export function SharedProject(props: { token: string }) {
     if (!ids.length || !ids.every((id) => sizes.has(id))) return;
     fitted = true;
     const look = entry.sharedLook;
-    if (!look) return untrack(fitMap);
+    if (!look) return untrack(fitAgain);
     untrack(() =>
       batch(() => {
         setLeft(look.left);
@@ -540,14 +540,38 @@ export function SharedProject(props: { token: string }) {
     );
   });
 
+  // Ideas that settle after the first fit (a linked map's name and picture
+  // arriving) are fitted in too, until the view is moved.
+  let fittedView: { left: number; top: number; zoom: number } | undefined;
+  function fitAgain() {
+    fitMap();
+    fittedView = { left: left(), top: top(), zoom: zoom() };
+  }
+  createEffect(
+    on(
+      nodeSizes,
+      () => {
+        const view = fittedView;
+        if (!view) return;
+        if (left() !== view.left || top() !== view.top || zoom() !== view.zoom)
+          fittedView = undefined;
+        else fitAgain();
+      },
+      { defer: true },
+    ),
+  );
+
   // Opens a linked shared map in a new history entry, after keeping this
   // map's look in its own entry for the way back.
   // The linked map is read before its page opens, so it shows at once
   // rather than after an empty frame; one that can't be read opens to say
   // why.
+  // The map asked for last, which an earlier, slower read gives way to.
+  let opening: string | undefined;
   function openShared(map: SharedMap) {
     if (map.token === props.token) return;
     const here = router.history.location;
+    opening = map.token;
     void queryClient
       .prefetchQuery({
         queryKey: ["shared-project", map.token],
@@ -558,6 +582,7 @@ export function SharedProject(props: { token: string }) {
       .then(() => {
         // Moved on meanwhile (Back, another map): this open is stale.
         if (router.history.location.href !== here.href) return;
+        if (opening !== map.token) return;
         go(map, here);
       });
   }
@@ -959,14 +984,16 @@ export function SharedProject(props: { token: string }) {
                 role="alert"
                 class="flex shrink-0 items-center gap-1 px-1 text-[11px] text-stone-500"
               >
-                Couldn’t check linked maps.
+                {/* A phone keeps the room for Retry, which says the rest. */}
+                <span class="max-sm:sr-only">Couldn’t check linked maps.</span>
                 <button
                   type="button"
                   class="rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 disabled:opacity-50"
                   disabled={followable.isFetching}
+                  title="Check linked maps again"
                   {...press(() => void followable.refetch())}
                 >
-                  Retry
+                  Retry<span class="sm:sr-only"> links</span>
                 </button>
               </span>
             </Show>

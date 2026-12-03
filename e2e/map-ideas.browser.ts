@@ -663,6 +663,26 @@ test("copying another map onto a map idea takes the link's place, and says so", 
   expect(await childTexts(idea)).toEqual([]);
 });
 
+test("copying a map with nothing to copy keeps the link to it", async () => {
+  const { home, idea } = await twoMaps();
+  const { id: blank } = await newMap("Blank");
+  await openMap(home);
+  await link(idea, "Blank");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await picker()
+    .getByRole("button", { name: /^Copy its ideas/ })
+    .click();
+  await filter().fill("Blank");
+  await option(/^Blank/).click();
+  await notice(
+    "“Blank” has only its central idea, so there is nothing to copy yet",
+  ).waitFor();
+  expect(await linkOf(idea)).toBe(blank);
+  expect(await childTexts(idea)).toEqual([]);
+});
+
 test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => {
   const { recipes, idea } = await twoMaps();
   await node(idea).click();
