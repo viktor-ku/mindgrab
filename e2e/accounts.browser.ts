@@ -94,11 +94,14 @@ class Backend {
     this.preferences.set(ownerId, rows);
     return rows;
   }
+  // The cloud cannot be reached, as from a device offline.
+  unreachable = false;
   async route(route: Route) {
     const request = route.request();
     const url = new URL(request.url());
     expect(request.method()).toBe("POST");
     expect(url.pathname).toEndWith(".php");
+    if (this.unreachable) return route.abort("internetdisconnected");
     const owner = this.user;
     const error = (status: number, code: string) =>
       route.fulfill({ status, json: { error: { code, message: code } } });
@@ -810,6 +813,42 @@ test("linked backups whose ids are taken elsewhere stay linked, whichever is imp
   expect(cloudLink(alpha)).toBe(moved);
 });
 
+test("linked backups imported again after their copies were deleted link to the new copies", async () => {
+  await login();
+  const beta = crypto.randomUUID();
+  const alphaId = crypto.randomUUID();
+  takenElsewhere(beta);
+  const deleteShown = async () => {
+    const shown = await call("id");
+    await projectMenu("Delete map…");
+    const dialog = page.getByRole("dialog", { name: "Delete map?" });
+    await dialog
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await dialog.waitFor({ state: "hidden" });
+    await eventually(async () => (await call("id")) !== shown, "another map");
+    await ready();
+  };
+  const first = await upload(backup(beta, "Beta"));
+  const alpha = await upload(backup(alphaId, "Alpha", beta));
+  expect(cloudLink(alpha)).toBe(first);
+  await deleteShown();
+  await openAccountMap(first);
+  await deleteShown();
+  // Imported again, Alpha first: its link waits for Beta, then follows it.
+  const again = await upload(backup(alphaId, "Alpha", beta));
+  await page.locator('[data-map-link="missing"]').waitFor();
+  const second = await upload(backup(beta, "Beta"));
+  expect(second).not.toBe(first);
+  await openAccountMap(again);
+  await page.locator('[data-map-link="ready"]').waitFor();
+  expect(await page.locator(".map-idea-subtitle").textContent()).toBe("Beta");
+  await eventually(
+    async () => cloudLink(again) === second,
+    "Alpha's link to reach the cloud",
+  );
+});
+
 // "Recipes" and "Home", whose first idea links to Recipes, both saved to the
 // cloud, with Home open.
 async function linkedMaps() {
@@ -885,6 +924,69 @@ test("a map deleted on another device while it is open here makes way for anothe
   await page.locator('[data-map-link="missing"]').waitFor();
   expect(await accountMapIds()).toEqual([home]);
   expect(await page.getByText("Cloud saving needs attention").count()).toBe(0);
+});
+
+const keptNotice = () =>
+  page
+    .locator(".notice")
+    .getByText(
+      "“Recipes” was deleted on another device. Changes made here are kept in “Recipes (kept from this device)”",
+      { exact: true },
+    );
+const shownTexts = () =>
+  page
+    .locator("[data-node-id]")
+    .evaluateAll((nodes) => nodes.map((node) => node.textContent));
+
+test("ideas added offline to a map deleted on another device are kept in a new map", async () => {
+  const { recipes, home } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  backend.unreachable = true;
+  await addChild("Soups");
+  await addChild("Breads");
+  backend.deleteElsewhere(recipes);
+  backend.unreachable = false;
+  await refreshAccount();
+  await keptNotice().waitFor();
+  // The kept map takes the deleted one's place, with both ideas.
+  const kept = await call("id");
+  expect([recipes, home]).not.toContain(kept);
+  expect(
+    await page.getByRole("textbox", { name: "Project name" }).inputValue(),
+  ).toBe("Recipes (kept from this device)");
+  expect(await shownTexts()).toEqual(
+    expect.arrayContaining(["Soups", "Breads"]),
+  );
+  expect((await accountMapIds()).sort()).toEqual([home, kept].sort());
+  // It is a map of its own, saved to the cloud like any other.
+  await eventually(
+    async () =>
+      backend.projects
+        .get(kept)
+        ?.doc.view()
+        .nodes.some((node) => node.text === "Breads") ?? false,
+    "the kept map to reach the cloud",
+  );
+});
+
+test("text being typed in a map deleted on another device is kept, to the last letter", async () => {
+  const { recipes } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  await page.locator("[data-node-id]").first().click();
+  await page.keyboard.press("Tab");
+  await page.getByRole("textbox", { name: "Node text" }).waitFor();
+  await page.keyboard.type("Half");
+  backend.deleteElsewhere(recipes);
+  // The next letters save, and find the map gone.
+  await page.keyboard.type(" typed");
+  await keptNotice().waitFor();
+  expect(await call("id")).not.toBe(recipes);
+  await eventually(
+    async () => (await shownTexts()).includes("Half typed"),
+    "the typed text in the kept map",
+  );
 });
 
 test("a map kept out of the cloud on another device stays here", async () => {

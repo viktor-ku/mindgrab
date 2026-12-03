@@ -9,21 +9,32 @@ import type { ProjectRepository } from "./project-repository";
 // `ProjectRepository.importedAs`). These keep the links to the old id
 // leading to the new one, whichever map was imported first.
 
+// Whether a map imported under a new id is still here: once it is deleted,
+// the links to its old id are left to whatever comes under that id next.
+async function stillHere(repository: ProjectRepository, id: string) {
+  return !(await repository.isDeleted(id)) && (await repository.hasProject(id));
+}
+
 // The ids imported maps gave way, with the ids they took, for those no map
-// here has: a link to one that is here leads there as it is.
+// here has and whose new map is still here: a link to a map that is here
+// leads there as it is.
 export async function importReroutes(repository: ProjectRepository) {
   const moved = await repository.importedAs();
-  for (const original of [...moved.keys()])
-    if (await repository.hasProject(original)) moved.delete(original);
+  for (const [original, id] of [...moved])
+    if (
+      (await repository.hasProject(original)) ||
+      !(await stillHere(repository, id))
+    )
+      moved.delete(original);
   return moved;
 }
 
-// Whether `id` is a map here, or one imported here under another id: a
-// backup of it imports as a copy.
+// Whether `id` is a map here, or one imported here under another id and
+// still here: a backup of it imports as a copy.
 export async function importedHere(repository: ProjectRepository, id: string) {
   if (await repository.hasProject(id)) return true;
   const moved = (await repository.importedAs()).get(id);
-  return !!moved && (await repository.hasProject(moved));
+  return !!moved && (await stillHere(repository, moved));
 }
 
 // Content about to be imported, its links following the maps that moved.

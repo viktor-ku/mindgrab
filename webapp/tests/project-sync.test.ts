@@ -166,12 +166,29 @@ function repository(id: string) {
   const deleted = new Map<string, { cloud: boolean }>();
   // The maps deleted here because they were deleted on another device.
   const removed: string[] = [];
+  // The maps kept of maps deleted elsewhere: what each held when kept.
+  const kept: { from: string; texts: string[] }[] = [];
+  // The map kept of each map removed, if any.
+  const marks = new Map<string, string | undefined>();
   return {
     removed,
+    marks,
     // The account's preferences, taken up from the cloud.
     preferences: { sync: async () => {} },
-    remove: async (map: string, { elsewhere = false } = {}) => {
+    kept,
+    keep: async (map: string, doc: ProjectDocument) => {
+      kept.push({
+        from: map,
+        texts: doc.view().nodes.map((node) => node.text),
+      });
+      return "kept-id";
+    },
+    remove: async (
+      map: string,
+      { elsewhere = false, kept }: { elsewhere?: boolean; kept?: string } = {},
+    ) => {
       if (elsewhere) removed.push(map);
+      marks.set(map, kept);
       deleted.set(map, { cloud: !elsewhere });
     },
     scope: { namespace: "account-1" },
@@ -394,19 +411,37 @@ test("a map deleted here is not saved again, and its cloud copy is deleted once"
 });
 
 test("a map deleted on another device is deleted here, with no cloud copy left to delete", async () => {
-  const { doc, root, server, sync, repo } = fixture();
+  const { doc, server, sync, repo } = fixture();
   await sync.syncNow();
   server.gone = true;
-  // An edit made here after the delete goes with the map.
-  editNodeText(doc, root, 0, 0, "Late ");
   await sync.syncNow();
   expect(repo.removed).toEqual([doc.id]);
+  // The cloud had everything: nothing is kept.
+  expect(repo.kept).toEqual([]);
+  expect(repo.marks.get(doc.id)).toBeUndefined();
   expect((await repo.deleted()).get(doc.id)).toEqual({ cloud: false });
   expect(sync.status.status).toBe("disabled");
   // Nothing tries to bring it back.
   await sync.syncNow();
   expect(server.registrations).toBe(1);
   expect(server.deletions).toBe(0);
+});
+
+test("changes the cloud never got are kept in a new map when the map is deleted on another device", async () => {
+  const { doc, root, server, sync, repo } = fixture();
+  editNodeText(doc, root, 0, 0, "Saved ");
+  await sync.syncNow();
+  server.gone = true;
+  // Made here, offline or while the other device deleted the map.
+  editNodeText(doc, root, 0, 0, "Late ");
+  await sync.syncNow();
+  expect(repo.kept).toEqual([
+    { from: doc.id, texts: [doc.view().nodes[0].text] },
+  ]);
+  expect(repo.kept[0].texts[0]).toStartWith("Late Saved ");
+  expect(repo.removed).toEqual([doc.id]);
+  expect(repo.marks.get(doc.id)).toBe("kept-id");
+  expect(sync.status.status).toBe("disabled");
 });
 
 test("a map whose cloud saving was turned off on another device stays here, out of the cloud", async () => {
