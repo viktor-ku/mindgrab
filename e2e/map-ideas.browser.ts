@@ -675,6 +675,27 @@ test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => 
   await opened(recipes);
 });
 
+test("Copy ideas from a map… opens the picker ready to copy, from every map", async () => {
+  const { idea } = await twoMaps();
+  await node(idea).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy ideas from a map…" }).click();
+  await picker().waitFor();
+  expect(await filter().inputValue()).toBe("");
+  await option(/^Recipes/).click();
+  await notice("Copied 3 ideas from “Recipes”").waitFor();
+  expect(await linkOf(idea)).toBeUndefined();
+  expect(await childTexts(idea)).toEqual(["Soups", "Breads", "Desserts"]);
+});
+
+test("a backup of a map with map ideas says the maps it links need their own", async () => {
+  const { idea } = await twoMaps();
+  await link(idea, "Recipes");
+  await downloadProject();
+  await notice(
+    "Exported “Home”. The map it links isn’t in this backup; export it too to keep the links.",
+  ).waitFor();
+});
+
 test("Turn into a copy pastes the linked map's ideas and unlinks in one step", async () => {
   const { recipes, idea } = await twoMaps();
   await link(idea, "Recipes");

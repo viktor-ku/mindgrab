@@ -967,7 +967,8 @@ export function SharedProject(props: { token: string }) {
                   {...press(() => openShared(map()))}
                 >
                   <OpenMapIcon class="size-4" />
-                  Open map
+                  {/* A phone keeps the room for the map's name. */}
+                  <span class="max-sm:sr-only">Open map</span>
                 </button>
               )}
             </Show>

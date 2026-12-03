@@ -92,39 +92,45 @@ const MADE_EXACTLY = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "medium",
 });
-const madeAt = (map: LinkMapChoice) =>
+const madeAt = (map: Dated) =>
   map.createdAt && !Number.isNaN(Date.parse(map.createdAt))
     ? new Date(map.createdAt)
     : undefined;
 
-// The line under a map in the picker: when it was made, if another map
-// shares its name (a copy, or a re-imported backup), and how many maps use it.
-export function mapChoiceDetail(
-  map: LinkMapChoice,
-  maps: readonly LinkMapChoice[],
-) {
+type Dated = { id: string; name: string; createdAt?: string };
+
+// When a map was made, for telling it from others of the same name (a
+// copy, or a re-imported backup): to the minute, to the second for twins
+// made within the same minute, with the start of the id for the same second.
+// Nothing for a map no other shares its name with.
+export function twinLabel(map: Dated, maps: readonly Dated[]) {
   const name = map.name.trim().toLocaleLowerCase();
   const twins = maps.filter(
     (other) =>
       other.id !== map.id && other.name.trim().toLocaleLowerCase() === name,
   );
   const date = madeAt(map);
-  let made: string | undefined;
-  if (twins.length && date) {
-    const label = MADE.format(date);
-    const close = twins.some((twin) => {
-      const other = madeAt(twin);
-      return other && MADE.format(other) === label;
-    });
-    const exact = MADE_EXACTLY.format(date);
-    // Made in the same second, as the same backup imported in two tabs at
-    // once: the start of the id is all that tells them apart.
-    const same = twins.some((twin) => {
-      const other = madeAt(twin);
-      return other && MADE_EXACTLY.format(other) === exact;
-    });
-    made = `Made ${close ? exact : label}${same ? ` · id ${map.id.slice(0, 6)}` : ""}`;
-  }
+  if (!twins.length || !date) return undefined;
+  const label = MADE.format(date);
+  const exact = MADE_EXACTLY.format(date);
+  const close = twins.some((twin) => {
+    const other = madeAt(twin);
+    return other && MADE.format(other) === label;
+  });
+  const same = twins.some((twin) => {
+    const other = madeAt(twin);
+    return other && MADE_EXACTLY.format(other) === exact;
+  });
+  return `Made ${close ? exact : label}${same ? ` · id ${map.id.slice(0, 6)}` : ""}`;
+}
+
+// The line under a map in the picker: when it was made, if another map
+// shares its name, and how many maps use it.
+export function mapChoiceDetail(
+  map: LinkMapChoice,
+  maps: readonly LinkMapChoice[],
+) {
+  const made = twinLabel(map, maps);
   return (
     [made, usedInLabel(map.usedIn)].filter(Boolean).join(" · ") || undefined
   );

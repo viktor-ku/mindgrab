@@ -31,6 +31,8 @@ interface LinkMapPickerProps {
   open: boolean;
   // The filter it opens with, all selected: the idea's text.
   initialQuery: string;
+  // Link (the default) or copy, as the menu item that opened it said.
+  initialMode?: LinkMapMode;
   // The other maps, without the open one; undefined while they load.
   maps: LinkMapChoice[] | undefined;
   // The map the idea links to already, marked in the list.
@@ -78,8 +80,13 @@ function PickerBody(props: LinkMapPickerProps) {
   let input!: HTMLInputElement;
   let list: HTMLDivElement | undefined;
   const listId = createUniqueId();
-  const [mode, setMode] = createSignal<LinkMapMode>("link");
-  const [query, setQuery] = createSignal(props.initialQuery);
+  const [mode, setMode] = createSignal<LinkMapMode>(
+    props.initialMode ?? "link",
+  );
+  // Copying starts from every map, as switching to it does.
+  const [query, setQuery] = createSignal(
+    mode() === "copy" ? "" : props.initialQuery,
+  );
   // The highlighted row by what it offers, not where it stands, so a list
   // read again (a map made or renamed elsewhere) keeps it on the same map.
   // Unset, it is the map linked now until the filter is typed in, else the

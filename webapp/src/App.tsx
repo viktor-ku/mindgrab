@@ -224,7 +224,7 @@ import type { ColorScope } from "./StylePanel";
 import { press } from "./press";
 import { MapIdeaThumb, mapIdeaSubtitle, mapShape } from "./map-thumb";
 import { LinkMapPicker } from "./LinkMapPicker";
-import { clipName, truncate } from "./link-map-picker";
+import { clipName, truncate, twinLabel } from "./link-map-picker";
 import type { LinkMapChoice } from "./LinkMapPicker";
 import { MapPeek, PEEK_SHEET_BELOW } from "./MapPeek";
 import type { MapIdeaLook } from "./map-thumb";
@@ -4194,12 +4194,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         createdAt: entry.createdAt,
       }));
   }
-  function startLinking(idea = selectedId()) {
+  // The picker opens to link, or to copy a map's ideas.
+  const [pickerMode, setPickerMode] = createSignal<"link" | "copy">("link");
+  function startLinking(idea = selectedId(), mode: "link" | "copy" = "link") {
     if (!idea) return;
     finishWriting();
     setPeek(undefined);
     setSelectedId(idea);
     batch(() => {
+      setPickerMode(mode);
       setOpening((count) => count + 1);
       setLinking(idea);
     });
@@ -5054,7 +5057,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         ...(mapAnchor() && { anchor: mapAnchor() }),
       });
       await writeProjectFile(name, json);
-      showNotice({ message: `Exported “${truncate(name, 40)}”` });
+      // A backup holds one map: the maps its ideas stand for need their own
+      // to keep those links working elsewhere.
+      const linked = new Set(view().maps()).size;
+      showNotice({
+        message: linked
+          ? `Exported “${truncate(name, 40)}”. The ${linked === 1 ? "map it links isn’t" : `${linked} maps it links aren’t`} in this backup; export ${linked === 1 ? "it" : "them"} too to keep the links.`
+          : `Exported “${truncate(name, 40)}”`,
+      });
       track("project_exported", { format: "json", idea_count: details().size });
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "AbortError")) {
@@ -6567,7 +6577,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                     <span class="block text-[11px] font-normal text-stone-500">
                       {project.id === doc().id
                         ? "Open now"
-                        : `Created ${formatDate(project.createdAt)}`}
+                        : (twinLabel(project, savedProjects()) ??
+                          `Created ${formatDate(project.createdAt)}`)}
                     </span>
                   </span>
                 </button>
@@ -7828,6 +7839,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       <LinkMapPicker
         open={!!linking()}
         initialQuery={pickerQuery()}
+        initialMode={pickerMode()}
         maps={pickerMaps()}
         current={view().map(linking() ?? "")}
         openName={view().name()}
@@ -8091,6 +8103,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       >
                         Link to a map…
                         <kbd class="ml-auto">{ALT_LABEL}L</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        {...press(run(() => startLinking(nodeId(), "copy")))}
+                      >
+                        Copy ideas from a map…
                       </button>
                     </Show>
                     <Show
@@ -8446,8 +8466,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       >
         <Show when={deleteOpen()}>
           <div class="flex flex-col gap-2 px-6 pt-4 pb-6 text-sm leading-6 text-stone-600">
-            <p>
-              “{truncate(view().name(), 60)}” will be deleted from this browser
+            <p class="break-words">
+              “{truncate(view().name(), 200)}” will be deleted from this browser
               <Show when={deletesCloudCopy()}> and from Mindgrab Cloud</Show>.
               <Show when={deletesCloudCopy()}>
                 {" "}
