@@ -254,9 +254,8 @@ export function SharedProject(props: { token: string }) {
       new Map((followable.data?.maps ?? []).map((map) => [map.projectId, map])),
   );
   // Each followable map's shape, read through its own link, for the first
-  // few: each read is a whole map, and a map linking many more shows the
-  // rest by name. A shape that can't be read is left out; the map idea still
-  // shows its name.
+  // few: each read is a whole map. The rest, and a shape that can't be read,
+  // show a faint stand-in beside the map's name.
   const drawn = createMemo(() =>
     [...followableMaps().values()].slice(0, MAX_DRAWN_MAPS),
   );

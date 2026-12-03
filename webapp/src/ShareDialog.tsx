@@ -115,7 +115,9 @@ export function ShareDialog(props: {
     return {
       shareable: missing.filter((id) => links.has(id)),
       elsewhere: missing.filter((id) => !links.has(id)).length,
-      names: missing.map((id) => names.get(id) ?? ""),
+      names: missing
+        .map((id) => names.get(id) ?? "")
+        .sort((a, b) => a.localeCompare(b)),
     };
   };
   const privateCount = () => unshared().shareable.length + unshared().elsewhere;
@@ -316,9 +318,9 @@ export function ShareDialog(props: {
                         : elsewhere() === 1
                           ? "One of them isn’t"
                           : `${elsewhere()} of them aren’t`}{" "}
-                      saved to your account in Mindgrab Cloud, so{" "}
+                      saved to your account in Mindgrab Cloud yet, so{" "}
                       {elsewhere() === 1 ? "it" : "they"} can’t be shared from
-                      here.
+                      here. A map made moments ago gets there within a minute.
                     </p>
                   )}
                 </Show>

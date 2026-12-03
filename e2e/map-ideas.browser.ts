@@ -352,6 +352,41 @@ test("relinking among many maps starts with the linked map in view", async () =>
   await picker().waitFor({ state: "hidden" });
 });
 
+test("after typing, a map renamed in another tab doesn't take the highlight", async () => {
+  await rename("Recipes");
+  const reading = (await newMap("Reading list")).id;
+  const other = (await newMap("Zed")).id;
+  const home = await newMap("Home");
+  const idea = await addChild(home.root, "Dinner");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await filter().fill("re");
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.textContent?.startsWith("Reading list"),
+  );
+  // Another tab renames "Zed" so that it sorts first among the matches.
+  const first = page;
+  const second = await context.newPage();
+  page = second;
+  try {
+    await page.goto(first.url());
+    await ready();
+    await openMap(other);
+    await rename("Re aardvark");
+  } finally {
+    page = first;
+  }
+  await option(/^Re aardvark/).waitFor();
+  await second.close();
+  await page.keyboard.press("Enter");
+  await picker().waitFor({ state: "hidden" });
+  await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
+  expect(await linkOf(idea)).toBe(reading);
+});
+
 test("Enter in the picker before the maps are read takes the map of that name once they are", async () => {
   const { recipes, homeRoot } = await twoMaps();
   const idea = await addChild(homeRoot, "Recipes");

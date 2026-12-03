@@ -156,13 +156,26 @@ export function MapThumb(props: { shape?: MapShape; class?: string }) {
 // detail of the private map leaks.
 const PRIVATE_SHAPE: MapShape = { branches: [0.7, 0.55] };
 
+// A map whose shape wasn't read (one of many linked from a shared map, or a
+// read that failed) shows a faint stand-in rather than the empty-map slot.
+const UNKNOWN_SHAPE: MapShape = { branches: [0.6, 0.8, 0.5] };
+
 // The thumbnail on a map idea, for each state of its link.
 export function MapIdeaThumb(props: { look: MapIdeaLook }) {
   return (
     <span class="map-idea-thumb" data-kind={props.look.kind}>
       <Switch>
         <Match when={props.look.kind === "ready" && props.look}>
-          {(look) => <MapThumb shape={look().shape} />}
+          {(look) => (
+            <Show
+              when={look().shape}
+              fallback={
+                <MapThumb shape={UNKNOWN_SHAPE} class="map-idea-thumb-veiled" />
+              }
+            >
+              {(shape) => <MapThumb shape={shape()} />}
+            </Show>
+          )}
         </Match>
         <Match when={props.look.kind === "private"}>
           <MapThumb shape={PRIVATE_SHAPE} class="map-idea-thumb-veiled" />
