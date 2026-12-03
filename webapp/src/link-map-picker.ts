@@ -14,10 +14,15 @@ export interface LinkMapChoice {
 // copied in as the idea's children.
 export type LinkMapMode = "link" | "copy";
 
-// A row of the picker: a map to pick, or a new map named after the filter.
+// A row of the picker: a map to pick, a new map named after the filter, or
+// the open map, which the filter names but an idea in it can't link to.
 export type LinkMapRow =
   | { kind: "map"; map: LinkMapChoice }
-  | { kind: "new"; name: string };
+  | { kind: "new"; name: string }
+  | { kind: "open"; name: string };
+
+// Whether a row can be highlighted and taken.
+export const choosable = (row: LinkMapRow) => row.kind !== "open";
 
 const fold = (text: string) => text.trim().toLocaleLowerCase();
 
@@ -47,21 +52,24 @@ export function filterMaps(
 
 // What the picker lists for a query: the matching maps and, when linking, a
 // new map named after the query, unless the query is empty or already names
-// a map.
+// a map. A query that names the open map (`open`; `maps` leaves it out)
+// lists that map first, as one that can't be chosen, and offers no new map.
 export function linkMapRows(
   maps: readonly LinkMapChoice[],
   query: string,
   mode: LinkMapMode,
+  open?: string,
 ): LinkMapRow[] {
-  const rows: LinkMapRow[] = filterMaps(maps, query).map((map) => ({
-    kind: "map",
-    map,
-  }));
   const name = query.trim();
+  const names = (other: string) => !!name && fold(other) === fold(name);
+  const isOpen = open !== undefined && names(open);
+  const rows: LinkMapRow[] = isOpen ? [{ kind: "open", name: open }] : [];
+  for (const map of filterMaps(maps, query)) rows.push({ kind: "map", map });
   if (
     mode === "link" &&
     name &&
-    !maps.some((map) => fold(map.name) === fold(name))
+    !isOpen &&
+    !maps.some((map) => names(map.name))
   )
     rows.push({ kind: "new", name });
   return rows;
