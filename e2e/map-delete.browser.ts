@@ -258,6 +258,28 @@ test("deleting the only map leaves a fresh one", async () => {
   expect(await listedMaps()).toEqual([await projectName()]);
 });
 
+test("tabs that all had the only map open share the one new map", async () => {
+  await rename("Scratch");
+  const scratch = await call("projectId");
+  const others = [];
+  for (let count = 0; count < 2; count++) {
+    const other = await context.newPage();
+    other.on("pageerror", (error) => errors.push(error));
+    await other.goto(harnessUrl());
+    await ready(other);
+    await opened(scratch, other);
+    others.push(other);
+  }
+  await projectMenu("Delete map…");
+  await deleteDialog()
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await left(scratch);
+  const fresh = await call("projectId");
+  for (const other of others) await opened(fresh, other);
+  expect(await listedMaps()).toHaveLength(1);
+});
+
 test("Cancel keeps the map", async () => {
   await rename("Keeper");
   const keeper = await call("projectId");

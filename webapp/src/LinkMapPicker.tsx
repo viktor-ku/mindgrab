@@ -293,7 +293,9 @@ function PickerBody(props: LinkMapPickerProps) {
                           “{name()}” · This map is open
                         </span>
                         <span class="link-map-detail">
-                          Ideas in it can’t link to it
+                          {mode() === "copy"
+                            ? "Its ideas are already here"
+                            : "Ideas in it can’t link to it"}
                         </span>
                       </span>
                     )}

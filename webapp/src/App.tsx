@@ -2901,8 +2901,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // The highlighted row. Results that leave the list under it (an idea
   // renamed in another tab) leave the last one highlighted, never none: Enter
   // keeps what is shown highlighted.
-  const searchShown = () =>
-    Math.max(0, Math.min(searchIndex(), searchResults().length - 1));
+  // The result the arrows, the pointer or a press last highlighted, held by
+  // its idea: an edit elsewhere that drops an earlier match moves it up the
+  // list, not the highlight onto another idea.
+  const [searchHeld, setSearchHeld] = createSignal<string>();
+  function highlightSearch(index: number) {
+    batch(() => {
+      setSearchIndex(index);
+      setSearchHeld(searchResults()[index]?.id);
+    });
+  }
+  const searchShown = () => {
+    const results = searchResults();
+    const held = searchHeld();
+    const at = held ? results.findIndex((result) => result.id === held) : -1;
+    return at >= 0
+      ? at
+      : Math.max(0, Math.min(searchIndex(), results.length - 1));
+  };
   // Moving on from a kept search result retires the way back.
   createEffect(
     on(
@@ -2920,6 +2936,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       searchReturn = snapshotView();
       setReturnView(undefined);
       setSearchIndex(0);
+      setSearchHeld(undefined);
       setSearchOpen(true);
     }
     queueMicrotask(() => {
@@ -3928,7 +3945,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }
   async function openLinkedMap(idea = selectedId()) {
     const map = idea && view().map(idea);
-    if (!idea || !map || openMutation.isPending || !visitable(map)) return;
+    if (!idea || !map || openMutation.isPending) return;
+    // A map just linked is still being read: opening it waits for that
+    // rather than asking to try again.
+    if (map !== doc().id && mapLook(map).kind === "loading") {
+      await until(
+        () => mapLook(map).kind !== "loading" || !mapLooksQuery.isFetching,
+      );
+      if (view().map(idea) !== map || openMutation.isPending) return;
+    }
+    if (!visitable(map)) return;
     finishWriting();
     setPeek(undefined);
     const step = takeStep(idea, map);
@@ -4866,7 +4892,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         if (handle)
           await activate(handle, owner, { merge: () => doc().snapshot() });
       }
-      if (doc().id === id) {
+      // One tab at a time finds the map to show instead, so tabs that all
+      // had the only map open share the one new map the first makes.
+      const replace = async () => {
+        if (doc().id !== id) return;
         const others = (await target.list())
           .filter((entry) => entry.id !== id)
           .sort(newestFirst)
@@ -4882,7 +4911,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           });
           if (await activateCreated(created, target)) selectFirstIdea();
         }
-      }
+      };
+      await (globalThis.navigator?.locks
+        ? navigator.locks.request(
+            `${target.names.catalog}/replace-deleted`,
+            replace,
+          )
+        : replace());
       if (!owned(owner) || disposed) return;
       // Still on screen: another map did not open, so nothing is deleted.
       if (doc().id === id) {
@@ -5084,7 +5119,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       const linked = new Set(view().maps()).size;
       showNotice({
         message: linked
-          ? `Exported “${truncate(name, 40)}”. The ${linked === 1 ? "map it links isn’t" : `${linked} maps it links aren’t`} in this backup; export ${linked === 1 ? "it" : "them"} too to keep the links.`
+          ? `Exported “${truncate(name, 30)}”. Back up its ${linked === 1 ? "linked map" : `${linked} linked maps`} too, to keep the links.`
           : `Exported “${truncate(name, 40)}”`,
       });
       track("project_exported", { format: "json", idea_count: details().size });
@@ -7097,6 +7132,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   batch(() => {
                     setSearchQuery(e.currentTarget.value);
                     setSearchIndex(0);
+                    setSearchHeld(undefined);
                   });
                 }}
                 onKeyDown={(e) => {
@@ -7109,7 +7145,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                     (e.key === "ArrowDown" || e.key === "ArrowUp")
                   ) {
                     e.preventDefault();
-                    setSearchIndex(
+                    highlightSearch(
                       (searchShown() +
                         (e.key === "ArrowDown" ? 1 : -1) +
                         count) %
@@ -7150,9 +7186,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       tabIndex={-1}
                       aria-selected={index() === searchShown()}
                       class="search-result"
-                      onPointerEnter={() => setSearchIndex(index())}
+                      onPointerEnter={() => highlightSearch(index())}
                       {...press(() => {
-                        setSearchIndex(index());
+                        highlightSearch(index());
                         keepSearchResult(index());
                       })}
                     >

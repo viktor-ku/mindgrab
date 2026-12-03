@@ -670,8 +670,10 @@ test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => 
   await picker().waitFor();
   await filter().fill("Recipes");
   await page.keyboard.press("Enter");
-  await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
+  // As soon as a person could, while the linked map is still being read.
+  await page.waitForTimeout(60);
   await page.keyboard.press("ControlOrMeta+Enter");
+
   await opened(recipes);
 });
 
@@ -692,7 +694,7 @@ test("a backup of a map with map ideas says the maps it links need their own", a
   await link(idea, "Recipes");
   await downloadProject();
   await notice(
-    "Exported “Home”. The map it links isn’t in this backup; export it too to keep the links.",
+    "Exported “Home”. Back up its linked map too, to keep the links.",
   ).waitFor();
 });
 
