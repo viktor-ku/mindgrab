@@ -3303,14 +3303,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }
 
   // The view-only links of the maps an outline links to, by map id. They
-  // exist only in this account's cloud; without one, or when they can't be
-  // read, the outline names the maps instead.
-  async function linkedShareLinks(
-    ownerId: number | undefined,
-    cloud: boolean,
-    ids: string[],
-  ) {
-    if (!ownerId || !cloud || !ids.length)
+  // exist only in this account's cloud, also for a map kept out of it;
+  // without one, or when they can't be read, the outline names the maps
+  // instead.
+  async function linkedShareLinks(ownerId: number | undefined, ids: string[]) {
+    if (!ownerId || !ids.length)
       return { links: new Map<string, string>(), read: true };
     try {
       const links = await queryClient.fetchQuery({
@@ -3335,7 +3332,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const ids = current.maps();
     const owner = activeOwner();
     const ownerId = signedInId();
-    const cloud = saving().cloud;
     // The save dialog opens straight away, while the press still counts as
     // one; the outline is written once the linked maps are read.
     // Share links that couldn't be read (offline) leave linked maps written
@@ -3345,7 +3341,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       const looks = ids.length
         ? await queryClient.ensureQueryData(mapLooksOptions(owner, ids))
         : new Map<string, MapIdeaLook>();
-      const { links, read } = await linkedShareLinks(ownerId, cloud, ids);
+      const { links, read } = await linkedShareLinks(ownerId, ids);
       unread = !read;
       return projectMarkdown(
         name,
@@ -4240,14 +4236,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // A peek belongs to its idea and to the map it was opened over.
   createEffect(() => {
     const current = peek();
+    // Its map was deleted, here or elsewhere: nothing is left to show.
+    const gone = current && mapLook(current.map).kind === "missing";
     if (
       current &&
       (!positionedNodes().has(current.idea) ||
         view().map(current.idea) !== current.map ||
-        // Its map was deleted, here or elsewhere: nothing is left to show.
-        mapLook(current.map).kind === "missing")
+        gone)
     ) {
       setPeek(undefined);
+      if (gone)
+        untrack(() =>
+          showNotice({ message: "The map you were peeking into was deleted" }),
+        );
       // Closed from elsewhere (another tab, undo): the keys go back to the map.
       if (document.activeElement?.closest(".map-peek"))
         canvas.focus({ preventScroll: true });
@@ -5260,7 +5261,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       await writeProjectFile(name, json);
       // A backup holds one map: the maps its ideas stand for need their own
       // to keep those links working elsewhere.
-      const linked = new Set(view().maps()).size;
+      // Maps already gone have nothing left to back up.
+      const linked = [...new Set(view().maps())].filter(
+        (map) => mapLook(map).kind !== "missing",
+      ).length;
       showNotice({
         message: linked
           ? `Exported “${truncate(name, 30)}”. Back up its ${linked === 1 ? "linked map" : `${linked} linked maps`} too, to keep the links.`

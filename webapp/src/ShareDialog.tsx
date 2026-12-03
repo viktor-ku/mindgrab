@@ -364,7 +364,7 @@ export function ShareDialog(props: {
                         ? privateCount() === 1
                           ? "Share it too"
                           : "Share them too"
-                        : `Share ${unshared().shareable.length} of them`}
+                        : `Share the ${unshared().shareable.length} that can be shared`}
                   </button>
                 </Show>
                 <Show when={shareLinked.isError}>
