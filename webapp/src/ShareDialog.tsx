@@ -26,7 +26,9 @@ export function ShareDialog(props: {
   onShared?: (enabled: boolean) => void;
   // The maps this map's ideas link to. Viewers see the ones without a share
   // link of their own as private.
-  linkedMaps?: { id: string; name: string }[];
+  // `cloud`: whether the map is saved in Mindgrab Cloud here; one kept out
+  // of it can't be shared at all, not merely not yet.
+  linkedMaps?: { id: string; name: string; cloud?: boolean }[];
 }) {
   let linkField: HTMLInputElement | undefined;
   let linkSwitch: HTMLButtonElement | undefined;
@@ -107,17 +109,28 @@ export function ShareDialog(props: {
   // saved there yet, or another account's).
   const unshared = () => {
     const links = held(linkedLinks);
-    if (!links) return { shareable: [], elsewhere: 0, names: [] };
+    if (!links)
+      return {
+        shareable: [],
+        elsewhere: 0,
+        names: [],
+        kept: [] as string[],
+        pending: [] as string[],
+      };
     const missing = linkedIds().filter((id) => !links.get(id));
-    const names = new Map(
-      (props.linkedMaps ?? []).map((map) => [map.id, map.name]),
-    );
+    const maps = new Map((props.linkedMaps ?? []).map((map) => [map.id, map]));
+    const named = (ids: string[]) =>
+      ids
+        .map((id) => maps.get(id)?.name ?? "")
+        .sort((a, b) => a.localeCompare(b));
+    // Not in the account's cloud: kept out of it, or not there yet.
+    const absent = missing.filter((id) => !links.has(id));
     return {
       shareable: missing.filter((id) => links.has(id)),
-      elsewhere: missing.filter((id) => !links.has(id)).length,
-      names: missing
-        .map((id) => names.get(id) ?? "")
-        .sort((a, b) => a.localeCompare(b)),
+      elsewhere: absent.length,
+      names: named(missing),
+      kept: named(absent.filter((id) => maps.get(id)?.cloud === false)),
+      pending: named(absent.filter((id) => maps.get(id)?.cloud !== false)),
     };
   };
   const privateCount = () => unshared().shareable.length + unshared().elsewhere;
@@ -310,19 +323,26 @@ export function ShareDialog(props: {
                   {listNames(unshared().names)}). Viewers will see{" "}
                   {count() === 1 ? "it" : "them"} as private.
                 </p>
-                <Show when={unshared().elsewhere}>
-                  {(elsewhere) => (
+                <Show when={unshared().kept.length}>
+                  {(kept) => (
                     <p class="mt-1">
-                      {elsewhere() === count()
-                        ? count() === 1
-                          ? "It isn’t"
-                          : "They aren’t"
-                        : elsewhere() === 1
-                          ? "One of them isn’t"
-                          : `${elsewhere()} of them aren’t`}{" "}
-                      saved to your account in Mindgrab Cloud yet, so{" "}
-                      {elsewhere() === 1 ? "it" : "they"} can’t be shared from
-                      here. A map made moments ago gets there within a minute.
+                      {listNames(unshared().kept)} {kept() === 1 ? "is" : "are"}{" "}
+                      kept out of Mindgrab Cloud, so{" "}
+                      {kept() === 1 ? "it" : "they"} can’t be shared. Turn on
+                      “Save in Mindgrab Cloud” for{" "}
+                      {kept() === 1 ? "it" : "them"} to share{" "}
+                      {kept() === 1 ? "it" : "them"}.
+                    </p>
+                  )}
+                </Show>
+                <Show when={unshared().pending.length}>
+                  {(pending) => (
+                    <p class="mt-1">
+                      {listNames(unshared().pending)}{" "}
+                      {pending() === 1 ? "isn’t" : "aren’t"} in your account in
+                      Mindgrab Cloud yet, so {pending() === 1 ? "it" : "they"}{" "}
+                      can’t be shared from here. A map made moments ago gets
+                      there within a minute.
                     </p>
                   )}
                 </Show>

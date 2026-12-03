@@ -528,6 +528,43 @@ test("Forward onto a deleted map's entry stays put, with no second entry for the
   );
 });
 
+test("a map opened from a map idea and deleted in another tab goes back to that idea", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  // The newest map is another, so going back is not mere chance.
+  await newMap("Pantry");
+  await openMap(home);
+  const start = await historyIndex();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${recipes}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction(
+    (id) => window.harness.projectId() === id,
+    recipes,
+  );
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    recipes,
+  );
+  await other.close();
+  // This tab returns along its trail, not to whichever map is newest.
+  await opened(home);
+  await notice("“Recipes” was deleted in another tab").waitFor();
+  await selectedIs(idea);
+  await addressShows(home);
+  expect(await historyIndex()).toBe(start);
+});
+
 function sharedMaps() {
   const recipesId = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
   const homeId = "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b";

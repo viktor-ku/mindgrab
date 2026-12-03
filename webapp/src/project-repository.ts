@@ -1298,12 +1298,15 @@ export class ProjectRepository {
       `${DELETED}${id}`,
       (value) => value ?? mark,
     );
+    // Other tabs learn of it now: this one may close before `remove`.
+    this.#announce();
   }
 
   // Takes back a mark whose delete could not go ahead.
   async unmarkDeleted(id: string) {
     this.#assertOpen();
     await this.#catalog.setPreference(`${DELETED}${id}`, undefined);
+    this.#announce();
   }
 
   async isDeleted(id: string) {

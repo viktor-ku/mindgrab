@@ -3292,7 +3292,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       await writeMarkdownFile(name, markdown);
       showNotice({
         message: unread
-          ? `Exported “${truncate(name, 40)}” as an outline. Share links couldn’t be read, so linked maps are named instead`
+          ? `Exported “${truncate(name, 40)}” as an outline. Share links couldn’t be read, so linked maps are named instead.`
           : `Exported “${truncate(name, 40)}” as an outline`,
       });
       track("project_exported", {
@@ -4764,12 +4764,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         await owner.list({ includeClaims: true, includeDeleted: true })
       ).find((entry) => entry.id === id)?.claim;
       // A map opened from a map idea goes back the way it came, as Back
-      // would: the idea it was opened from is selected again, and the
-      // history entry left behind is the deleted map's, not a second copy
-      // of the map that took its place.
+      // would, also when another tab or device deleted it: the idea it was
+      // opened from is selected again, and the history entry left behind is
+      // the deleted map's, not a second copy of the map that took its place.
       const step = mapTrail().at(-1);
       if (
-        !elsewhere &&
         doc().id === id &&
         step &&
         step.from !== id &&
@@ -6603,7 +6602,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           .maps()
           .flatMap((id) => {
             const look = mapLook(id);
-            return look.kind === "ready" ? [{ id, name: look.name }] : [];
+            const entry = catalog.data?.find((map) => map.id === id);
+            return look.kind === "ready"
+              ? [{ id, name: look.name, cloud: entry?.saving?.cloud }]
+              : [];
           })}
         onOpenPreferences={() => {
           returnToShare = true;
