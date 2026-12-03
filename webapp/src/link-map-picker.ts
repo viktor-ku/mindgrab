@@ -116,7 +116,14 @@ export function mapChoiceDetail(
       const other = madeAt(twin);
       return other && MADE.format(other) === label;
     });
-    made = `Made ${close ? MADE_EXACTLY.format(date) : label}`;
+    const exact = MADE_EXACTLY.format(date);
+    // Made in the same second, as the same backup imported in two tabs at
+    // once: the start of the id is all that tells them apart.
+    const same = twins.some((twin) => {
+      const other = madeAt(twin);
+      return other && MADE_EXACTLY.format(other) === exact;
+    });
+    made = `Made ${close ? exact : label}${same ? ` · id ${map.id.slice(0, 6)}` : ""}`;
   }
   return (
     [made, usedInLabel(map.usedIn)].filter(Boolean).join(" · ") || undefined

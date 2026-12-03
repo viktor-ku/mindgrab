@@ -653,6 +653,71 @@ test("Back onto a map deleted in another tab says so, and leaves no trail to it"
   expect(await page.getByText("This map was deleted.").count()).toBe(0);
 });
 
+test("one Back passes every deleted map in a row", async () => {
+  const { home } = await twoMaps();
+  const b = await newMap("Bravo");
+  const c = await newMap("Charlie");
+  await newMap("Delta");
+  // Another tab deletes Bravo and Charlie.
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  for (const id of [b.id, c.id]) {
+    await other.goto(harnessUrl(`?map=${id}`));
+    await other.waitForSelector('[data-storage-ready="true"]');
+    await other.waitForFunction((id) => window.harness.projectId() === id, id);
+    await other.getByRole("button", { name: "Project menu" }).click();
+    await other.getByRole("menuitem", { name: "Delete map…" }).click();
+    await other
+      .getByRole("dialog", { name: /Delete/ })
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await other.waitForFunction((id) => window.harness.projectId() !== id, id);
+  }
+  await other.close();
+  await page.goBack();
+  await opened(home);
+  await addressShows(home);
+});
+
+test("Forward round a trail that comes back to its first map takes the step again", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  // Recipes has an idea that stands for Home.
+  const back = await addChild(await rootId(), "Home again");
+  await node(back).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await page
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Home");
+  await picker().getByRole("option", { name: /^Home/ }).click();
+  await page.waitForSelector(`[data-node-id="${back}"][data-map-link="ready"]`);
+  await node(back).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(home);
+  await ready();
+  expect(await trail().textContent()).toContain("Recipes");
+  await page.goBack();
+  await opened(recipes);
+  await page.goBack();
+  await opened(home);
+  await selectedIs(idea);
+  await page.goForward();
+  await opened(recipes);
+  await page.goForward();
+  await opened(home);
+  await ready();
+  // The second visit, with its way back to Recipes, not the first visit
+  // brought back with its idea selected.
+  await trail().waitFor();
+  expect(await trail().textContent()).toContain("Recipes");
+  await page.waitForTimeout(300);
+  expect(await node(idea).getAttribute("data-selected")).not.toBe("true");
+});
+
 function sharedMaps() {
   const recipesId = "1a1a1a1a-1a1a-4a1a-8a1a-1a1a1a1a1a1a";
   const homeId = "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b";

@@ -2958,12 +2958,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   createEffect(
     // Preview follows the query and the highlighted result only. Edits made
     // while searching also change the results, but must not move the
-    // selection (or the editor) to another idea.
-    on([searchQuery, searchIndex], ([, index]) => {
-      const results = untrack(searchResults);
-      const result = results[Math.min(index, results.length - 1)];
-      if (result) untrack(() => previewResult(result.id));
-    }),
+    // selection (or the editor) to another idea: one that only reorders the
+    // list keeps the preview, and one that takes the highlighted result away
+    // moves it to the one highlighted now, unless an idea is being written.
+    on(
+      [searchQuery, searchIndex, () => searchResults()[searchShown()]?.id],
+      ([query, index, id], previous) => {
+        if (!id) return;
+        if (
+          previous &&
+          previous[0] === query &&
+          previous[1] === index &&
+          untrack(writing)
+        )
+          return;
+        if (untrack(selectedId) === id && previous?.[0] === query) return;
+        untrack(() => previewResult(id));
+      },
+    ),
   );
   // The highlighted result stays in the list's view as the arrows move it.
   createEffect(() => {
@@ -3805,7 +3817,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     finishWriting();
     setPeek(undefined);
     const keys = entryTrail();
-    if (mapTrail().at(-1)?.from === map) await backAlongTrail("none");
+    // Back along the trail, unless this is Forward to the same map again,
+    // as round a trail that comes back to where it began.
+    const index = historyIndex();
+    const forward =
+      index !== undefined && shownIndex !== undefined && index > shownIndex;
+    if (!forward && mapTrail().at(-1)?.from === map)
+      await backAlongTrail("none");
     else {
       // Forward along a step this tab took: it is taken again from here.
       const ahead = trailSteps.get(keys.at(-1) ?? "");
@@ -3868,8 +3886,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const index = historyIndex();
     const moved =
       index !== undefined && shownIndex !== undefined ? index - shownIndex : 0;
-    if (moved === 1 || (moved === -1 && router.history.canGoBack()))
-      router.history.back();
+    // Forward returns to the entry shown; Back goes on, past as many gone
+    // entries in a row as there are.
+    if (moved > 0) router.history.go(-moved);
+    else if (moved < 0 && router.history.canGoBack()) router.history.back();
     else showOpenMap();
   }
   // Puts the open map back in the address, in place of the entry there.
@@ -4662,6 +4682,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       enabled: deleteOpen(),
       staleTime: 0,
       gcTime: 0,
+      // Counted again while the dialog is open: another tab may link an
+      // idea to it meanwhile, which changes no catalog entry to hear of.
+      refetchInterval: 2000,
       // Nothing to say while they are counted (see keepList).
       placeholderData: 0,
     };
@@ -4724,9 +4747,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   function confirmDeleteMap() {
     const target = deleteTarget;
     deleteTarget = undefined;
-    setDeleteOpen(false);
-    if (deleteMapMutation.isPending || !target || target.id !== doc().id)
+    if (deleteMapMutation.isPending || !target || target.id !== doc().id) {
+      setDeleteOpen(false);
       return;
+    }
+    // The dialog stays, saying it is deleting, until the delete is recorded
+    // (see performDeleteMap): closing the tab once it is gone loses nothing.
     deleteMapMutation.mutate({
       id: target.id,
       owner: target.owner,
@@ -4773,14 +4799,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }) {
     finishWriting();
     finishProjectName();
-    setDeleteOpen(false);
+    if (elsewhere) setDeleteOpen(false);
     const target = repository;
     const label = truncate(name, 40);
     let keptName: string | undefined;
     try {
-      // Marked before anything else is awaited, so a tab closed as soon as
-      // the dialog is gone has still deleted it.
-      if (!elsewhere) await owner.markDeleted(id);
+      // Marked before anything else is awaited, and before the dialog goes,
+      // so a tab closed as soon as it is gone has still deleted the map.
+      if (!elsewhere) {
+        try {
+          await owner.markDeleted(id);
+        } finally {
+          setDeleteOpen(false);
+        }
+      }
       const claim = (
         await owner.list({ includeClaims: true, includeDeleted: true })
       ).find((entry) => entry.id === id)?.claim;
@@ -5842,9 +5874,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         contextKeyAt = performance.now();
       if (overlayOpen()) return;
       // The Enter that chose in the map picker, held or pressed again at
-      // once, is not a new idea on the map behind it.
+      // once, is not a new idea on the map behind it. Ctrl/Cmd+Enter makes
+      // no idea, so a quick one opens the map just linked.
       if (
         e.key === "Enter" &&
+        (e.repeat || !(e.ctrlKey || e.metaKey)) &&
         (pickerKeyHeld || performance.now() - pickerClosedAt < 400)
       ) {
         e.preventDefault();
@@ -7375,7 +7409,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               data-toolbar
               class="notice pointer-events-none flex min-w-0 items-center gap-3 cursor-default"
             >
-              <span class="min-w-0 truncate">{current().message}</span>
+              {/* Two lines on a narrow screen rather than one cut short:
+                  the end of a notice often says what changed. */}
+              <span class="min-w-0 line-clamp-2">{current().message}</span>
               <Show when={current().action}>
                 {(action) => (
                   <button
@@ -8455,10 +8491,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               <button
                 type="button"
                 class="primary-button destructive"
-                disabled={backlinksQuery.isPlaceholderData}
+                disabled={
+                  backlinksQuery.isPlaceholderData ||
+                  deleteMapMutation.isPending
+                }
                 {...press(confirmDeleteMap)}
               >
-                Delete map
+                {deleteMapMutation.isPending ? "Deleting…" : "Delete map"}
               </button>
             </div>
           </div>

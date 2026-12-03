@@ -349,6 +349,14 @@ test("when the highlighted search result leaves the list, the last one left is h
         .length === 2,
   );
   expect(await highlighted.textContent()).toContain("Recipe Bravo");
+  // The map shows the one highlighted now, before Enter too.
+  await page.waitForFunction(
+    (id) =>
+      document
+        .querySelector("[data-selected=true]")
+        ?.getAttribute("data-node-id") === id,
+    bravo,
+  );
   await field.press("Enter");
   await field.waitFor({ state: "detached" });
   expect(

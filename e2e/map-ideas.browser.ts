@@ -663,6 +663,18 @@ test("copying another map onto a map idea takes the link's place, and says so", 
   expect(await childTexts(idea)).toEqual([]);
 });
 
+test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => {
+  const { recipes, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await filter().fill("Recipes");
+  await page.keyboard.press("Enter");
+  await page.waitForSelector(`[data-node-id="${idea}"][data-map-link="ready"]`);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+});
+
 test("Turn into a copy pastes the linked map's ideas and unlinks in one step", async () => {
   const { recipes, idea } = await twoMaps();
   await link(idea, "Recipes");

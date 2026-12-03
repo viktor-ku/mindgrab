@@ -186,5 +186,10 @@ describe("mapChoiceDetail", () => {
       detailB?.length ?? 0,
     );
     expect(mapChoiceDetail(later, [a, b, later])).toBeUndefined();
+    // The same second: the start of each id tells them apart.
+    const c = { ...map("c1c1c1c1", "Recipes"), createdAt: b.createdAt };
+    expect(mapChoiceDetail(c, [b, c])).toContain("id c1c1c1");
+    expect(mapChoiceDetail(b, [b, c])).toContain("id b");
+    expect(mapChoiceDetail(a, [a, b])).not.toContain("id");
   });
 });
