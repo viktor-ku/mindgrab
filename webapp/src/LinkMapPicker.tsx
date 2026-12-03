@@ -107,7 +107,11 @@ function PickerBody(props: LinkMapPickerProps) {
       chosen() ??
       (props.current && !typed() ? `map:${props.current}` : undefined);
     const at = want ? list.findIndex((row) => rowKey(row) === want) : -1;
-    return at >= 0 && choosable(list[at]) ? at : list.findIndex(choosable);
+    if (at >= 0 && choosable(list[at])) return at;
+    // The map it held went away (deleted elsewhere): no other row takes
+    // its place under an Enter meant for it, least of all a new map.
+    if (chosen()?.startsWith("map:")) return -1;
+    return list.findIndex(choosable);
   });
   // Whatever row the highlight lands on is held by its key, so a list read
   // again (a map made or renamed elsewhere, sorting above it) can't move it
@@ -150,7 +154,8 @@ function PickerBody(props: LinkMapPickerProps) {
   const move = (step: number) => {
     const list = rows();
     const count = list.length;
-    let next = Math.max(0, active());
+    // From no highlight, the first step lands on the first or last row.
+    let next = active() >= 0 ? active() : step > 0 ? count - 1 : 0;
     for (let tried = 0; tried < count; tried++) {
       next = (next + step + count) % count;
       if (choosable(list[next])) return highlight(next);

@@ -4142,8 +4142,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       return;
     }
     revealNode(step.idea);
-    setSelectedId(step.idea);
+    // A map taken away from elsewhere leaves the idea unselected: keys meant
+    // for the deleted map must not start rewriting it.
+    if (unselectedReturn === step.key) unselectedReturn = undefined;
+    else setSelectedId(step.idea);
   }
+  // The trail step a deletion elsewhere goes back along.
+  let unselectedReturn: string | undefined;
   // The name of the map a trail step leads back to, as it is called now.
   const trailName = (step: MapTrailStep) =>
     (step.owner === workspace() &&
@@ -4800,11 +4805,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // was made is adopted at that commit, and the new map opens with a second
   // one. Returns whether the new map is on screen.
   // The user made it, so it gets a history entry of its own.
+  // `address`: a map made in place of a deleted one takes its entry.
   async function activateCreated(
     handle: ProjectHandle,
     owner: ProjectRepository,
+    address: AddressMode = "push",
   ) {
-    intendAddress(handle.id, "push");
+    intendAddress(handle.id, address);
     try {
       const committed = await activate(handle, owner);
       if (!committed || activeHandle === handle) return committed;
@@ -5034,6 +5041,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       ) {
         const [late, setLate] = createSignal(false);
         const timer = setTimeout(() => setLate(true), 3000);
+        if (elsewhere) unselectedReturn = step.key;
         trailBack();
         await until(() => doc().id !== id || late());
         clearTimeout(timer);
@@ -5071,7 +5079,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             name: generateProjectName([]),
             root: { text: "New idea" },
           });
-          if (await activateCreated(created, target)) selectFirstIdea();
+          if (await activateCreated(created, target, "replace"))
+            selectFirstIdea();
         }
       };
       await (globalThis.navigator?.locks
@@ -5436,7 +5445,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (!(await activateCreated(handle, owner))) return;
       if (owner !== repository || disposed) return;
       await owner.setLatestProject(handle.id).catch(() => {});
-      showNotice({ message: `Imported “${truncate(content.name, 40)}”` });
+      // A map still here is imported beside it, as a copy.
+      showNotice({
+        message:
+          here && id && handle.id !== id
+            ? `Imported “${truncate(content.name, 40)}” as a copy, beside the one you have`
+            : `Imported “${truncate(content.name, 40)}”`,
+      });
       track("project_imported", {
         idea_count: details().size,
         file_kb: Math.ceil(file.size / 1024),

@@ -981,7 +981,11 @@ export function SharedProject(props: { token: string }) {
             <h1 class="project-name truncate hover:bg-transparent!">
               {name()}
             </h1>
-            <span class="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600">
+            {/* A phone gives its room to the map's name while Retry shows. */}
+            <span
+              class="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600"
+              classList={{ "max-sm:hidden": followable.isError }}
+            >
               View only
             </span>
             <Show when={!live()}>

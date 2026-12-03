@@ -560,9 +560,14 @@ test("a map opened from a map idea and deleted in another tab goes back to that 
   // This tab returns along its trail, not to whichever map is newest.
   await opened(home);
   await notice("“Recipes” was deleted in another tab").waitFor();
-  await selectedIs(idea);
   await addressShows(home);
   expect(await historyIndex()).toBe(start);
+  // The idea is shown but not selected: keys meant for Recipes don't
+  // rewrite it.
+  expect(await node(idea).getAttribute("data-selected")).not.toBe("true");
+  await page.keyboard.type("zz");
+  await page.waitForTimeout(200);
+  expect(await call("text", idea)).toBe("Cooking");
 });
 
 test("Back with an idea's menu open closes it", async () => {

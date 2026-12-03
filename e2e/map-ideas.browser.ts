@@ -387,6 +387,57 @@ test("after typing, a map renamed in another tab doesn't take the highlight", as
   expect(await linkOf(idea)).toBe(reading);
 });
 
+test("the highlighted map deleted in another tab leaves no row for a waiting Enter", async () => {
+  await rename("Recipes");
+  const reading = (await newMap("Reading list")).id;
+  const home = await newMap("Home");
+  const idea = await addChild(home.root, "Dinner");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await filter().fill("rea");
+  await page.waitForFunction(() =>
+    document
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.textContent?.startsWith("Reading list"),
+  );
+  const first = page;
+  const second = await context.newPage();
+  page = second;
+  try {
+    await page.goto(first.url());
+    await ready();
+    await openMap(reading);
+    await projectMenu("Delete map…");
+    await page
+      .getByRole("dialog", { name: /Delete/ })
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await page.waitForFunction(
+      (id) => window.harness.projectId() !== id,
+      reading,
+    );
+  } finally {
+    page = first;
+  }
+  await second.close();
+  await option(/^Reading list/).waitFor({ state: "detached" });
+  // Nothing took its place: not "New map “rea”", nor another map.
+  expect(
+    await picker().locator('[role="option"][aria-selected="true"]').count(),
+  ).toBe(0);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  await picker().waitFor();
+  expect(await linkOf(idea)).toBeUndefined();
+  // An arrow starts the highlight again from the top.
+  await page.keyboard.press("ArrowDown");
+  await picker()
+    .locator('[role="option"][aria-selected="true"]')
+    .first()
+    .waitFor();
+});
+
 test("Enter in the picker before the maps are read takes the map of that name once they are", async () => {
   const { recipes, homeRoot } = await twoMaps();
   const idea = await addChild(homeRoot, "Recipes");
