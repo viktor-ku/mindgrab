@@ -1096,7 +1096,9 @@ export class ProjectRepository {
 
   // A backup of a map deleted here brings it back under its id, so the
   // links that showed "Map not found" lead to it again: its deleted mark
-  // goes. Not while its cloud copy is still to be deleted, which would
+  // goes. Only signed out: the cloud refuses an account's deleted map's id
+  // to a new map, as its other devices may still hold the old history, so
+  // there the import takes a fresh id and the links follow it. Not while its cloud copy is still to be deleted, which would
   // delete the restored map too; that import takes a fresh id.
   async #restorable(id: string) {
     const mark = (await this.deleted()).get(id);
@@ -1494,6 +1496,21 @@ export class ProjectRepository {
     );
   }
 
+  // When a map was made, as far as this browser knows.
+  async createdAt(id: string) {
+    this.#assertOpen();
+    return (await this.#catalog.get(id))?.createdAt;
+  }
+
+  // When a map downloaded from the cloud was made, if before it came here.
+  async setCreatedAt(id: string, createdAt: string) {
+    this.#assertOpen();
+    const { written } = await this.#catalog.update(id, (entry) =>
+      entry && createdAt < entry.createdAt ? { ...entry, createdAt } : entry,
+    );
+    if (written) this.#announce();
+  }
+
   async markRegistered(id: string) {
     this.#assertOpen();
     this.#registeredCloud.add(id);
@@ -1543,7 +1560,13 @@ export class ProjectRepository {
     return entry?.claim;
   }
 
-  async reserveClaim(id: string, name: string, source: string) {
+  // `createdAt`: when the map being copied was made, which the copy keeps.
+  async reserveClaim(
+    id: string,
+    name: string,
+    source: string,
+    createdAt = new Date().toISOString(),
+  ) {
     this.#assertOpen();
     const { entry, written } = await this.#catalog.update(
       id,
@@ -1551,7 +1574,7 @@ export class ProjectRepository {
         entry ?? {
           id,
           name,
-          createdAt: new Date().toISOString(),
+          createdAt,
           registration: "pending",
           claimPending: true,
           claimSource: source,

@@ -63,7 +63,12 @@ class Backend {
   leaveCookieOnLogout = false;
   projects = new Map<
     string,
-    { ownerId: number; doc: ProjectDocument; updatedAt?: string }
+    {
+      ownerId: number;
+      doc: ProjectDocument;
+      updatedAt?: string;
+      createdAt?: string;
+    }
   >();
   // Commit times are strictly increasing, like the server's updated_at.
   clock = Date.parse("2026-01-01T00:00:00Z");
@@ -97,15 +102,16 @@ class Backend {
     this.preferences.set(ownerId, rows);
     return rows;
   }
-  // Puts a map in the cloud as the account's other device makes or restores
-  // it, under this id.
-  makeElsewhere(projectId: string, name: string) {
+  // Puts a map in the cloud as the account's other device makes it, or
+  // brings it back, under this id.
+  makeElsewhere(projectId: string, name: string, createdAt?: string) {
     const doc = createProjectDocument(projectId, name, { text: name });
     this.projects.get(projectId)?.doc.destroy();
     this.projects.set(projectId, {
       ownerId: A.id,
       doc,
       updatedAt: new Date(this.clock++).toISOString(),
+      createdAt,
     });
     this.deleted.delete(projectId);
     this.advance(projectId);
@@ -162,14 +168,23 @@ class Backend {
       return route.fulfill({ json: { saved: true } });
     }
     if (url.pathname === "/api/createProject.php") {
-      const { projectId } = request.postDataJSON();
+      const { projectId, fresh, createdAt } = request.postDataJSON();
       let record = this.projects.get(projectId);
       if (record && record.ownerId !== owner.id)
         return error(409, "project_id_conflict");
       if (!record && (this.deleted.get(projectId) ?? owner.id) !== owner.id)
         return error(409, "project_id_conflict");
+      // Like the server: a new map never takes a deleted map's id.
+      if (!record && fresh && this.deleted.has(projectId))
+        return error(409, "project_id_conflict");
       if (!record) {
-        record = { ownerId: owner.id, doc: openProjectDocument(projectId) };
+        record = {
+          ownerId: owner.id,
+          doc: openProjectDocument(projectId),
+          createdAt: new Date(
+            Math.min(createdAt ?? Date.now(), Date.now()),
+          ).toISOString(),
+        };
         this.projects.set(projectId, record);
         this.deleted.delete(projectId);
       }
@@ -210,6 +225,7 @@ class Backend {
           name: null,
           revision: this.revision(projectId),
           ...(entry.updatedAt && { updatedAt: entry.updatedAt }),
+          ...(entry.createdAt && { createdAt: entry.createdAt }),
         }));
       return route.fulfill({ json: { projects, nextCursor: null } });
     }
@@ -1174,13 +1190,14 @@ test("a map just made on another device is found at once by a link to it or its 
   ).toBe("Addressed");
 });
 
-test("a map deleted on another device comes back once it is restored there", async () => {
+test("a map deleted on another device comes back once the account has it again", async () => {
   const { recipes, home } = await linkedMaps();
   backend.deleteElsewhere(recipes);
   await refreshAccount();
   await page.locator('[data-map-link="missing"]').waitFor();
   expect(await accountMapIds()).toEqual([home]);
-  // Restored from a backup on the other device, under its old id.
+  // Back in the cloud under its id, as when the other device turns its
+  // cloud saving on again.
   backend.makeElsewhere(recipes, "Recipes");
   await page.reload();
   await ready();
@@ -1211,6 +1228,13 @@ test("a backup imported signed out of a map the account has becomes a copy at si
   )?.claim?.targetId;
   expect(copy).toBeDefined();
   expect(copy).not.toBe(id);
+  await page
+    .locator(".notice")
+    .getByText(
+      "“Planets” was already in your account, so the one made here is a copy.",
+      { exact: true },
+    )
+    .waitFor();
   backend.heldReads.get(id)?.resolve();
   await eventually(
     async () => (await accountMapIds()).includes(id),
@@ -1221,6 +1245,149 @@ test("a backup imported signed out of a map the account has becomes a copy at si
     "the copy to reach the cloud",
   );
   expect(backend.projects.get(id)?.doc.view()).toEqual(before);
+});
+
+// Another device of the account, signed in as this one is, which can be
+// taken offline on its own.
+async function otherDevice() {
+  const other = await browser.newContext();
+  other.setDefaultTimeout(15_000);
+  let offline = false;
+  await other.route("**/api/**", (route) =>
+    offline ? route.abort("internetdisconnected") : backend.route(route),
+  );
+  const device = await other.newPage();
+  device.on("pageerror", (error) => errors.push(error));
+  await device.goto(appUrl);
+  await ready(device);
+  return {
+    page: device,
+    context: other,
+    setOffline: (value: boolean) => {
+      offline = value;
+    },
+    id: () => device.evaluate(() => window.accountHarness.id()),
+    catalog: () =>
+      device.evaluate(() => window.accountHarness.catalog("account-1")),
+  };
+}
+const roots = (id: string) => backend.projects.get(id)?.doc.view().roots.length;
+
+test("a map deleted and imported again from its backup is a new map, which a device that missed the delete does not double", async () => {
+  await login();
+  await rename("Restore open");
+  const id = await call("id");
+  await addChild("X1");
+  await eventually(
+    async () =>
+      backend.projects
+        .get(id)
+        ?.doc.view()
+        .nodes.some((node) => node.text === "X1") ?? false,
+    "X1 to reach the cloud",
+  );
+  const other = await otherDevice();
+  try {
+    await eventually(async () => (await other.id()) === id, "the other device");
+    await other.page.getByText("X1", { exact: true }).waitFor();
+    // It misses the delete and the import.
+    other.setOffline(true);
+    await projectMenu("Delete map…");
+    const dialog = page.getByRole("dialog", { name: "Delete map?" });
+    await dialog
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await eventually(async () => backend.deleted.has(id), "the delete");
+    const restored = await upload(backup(id, "Restore open"));
+    expect(restored).not.toBe(id);
+    // Back online, it lets the deleted map go and finds the new one, whole.
+    other.setOffline(false);
+    await other.page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await eventually(async () => {
+      const ids = (await other.catalog()).map((entry) => entry.id);
+      return !ids.includes(id) && ids.includes(restored);
+    }, "the other device to swap the deleted map for the new one");
+    expect(backend.projects.has(id)).toBe(false);
+    expect(roots(restored)).toBe(1);
+    for (const [, record] of backend.projects)
+      if (record.ownerId === A.id)
+        expect(record.doc.view().roots).toHaveLength(1);
+  } finally {
+    await other.context.close();
+  }
+});
+
+test("a new map name being typed when its map is deleted on another device is kept in a copy, still being typed", async () => {
+  const { recipes, home } = await linkedMaps();
+  await openAccountMap(recipes);
+  await cloudSaved();
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await name.click();
+  await name.press("End");
+  await page.keyboard.type(" and soups");
+  backend.deleteElsewhere(recipes);
+  await refreshAccount();
+  await keptNotice().waitFor();
+  const kept = await call("id");
+  expect([recipes, home]).not.toContain(kept);
+  expect(await name.inputValue()).toBe("Recipes and soups");
+  await page.keyboard.type("!");
+  await page.keyboard.press("Enter");
+  await eventually(
+    async () =>
+      backend.projects.get(kept)?.doc.view().name === "Recipes and soups!",
+    "the name to reach the copy in the cloud",
+  );
+  // No key reached another map.
+  await openAccountMap(home);
+  expect(await shownTexts()).not.toContain("");
+});
+
+test("a backup of a map the account keeps out of the cloud on another device imports as a copy, and links still lead to the original", async () => {
+  const offline = crypto.randomUUID();
+  backend
+    .preferencesOf(A.id)
+    .set(
+      preferenceKey({ scope: "map", projectId: offline, name: "saveInCloud" }),
+      preferenceRow("map", offline, "saveInCloud", false),
+    );
+  await login();
+  const home = await upload(backup(crypto.randomUUID(), "Home", offline));
+  await page.locator('[data-map-link="missing"]').waitFor();
+  const copy = await upload(backup(offline, "Offline Notes"));
+  expect(copy).not.toBe(offline);
+  await openAccountMap(home);
+  await page.locator('[data-map-link="missing"]').waitFor();
+  await cloudSaved();
+  expect(cloudLink(home)).toBe(offline);
+});
+
+test("a map deleted on another device leaves this one within seconds, though it isn't open", async () => {
+  const { recipes, home } = await linkedMaps();
+  backend.deleteElsewhere(recipes);
+  // Well before the cloud's next pass, half a minute on.
+  await page.locator('[data-map-link="missing"]').waitFor({ timeout: 10_000 });
+  expect(await accountMapIds()).toEqual([home]);
+});
+
+test("a map made on another device shows when it was made, not when it came", async () => {
+  await login();
+  await cloudSaved();
+  const made = crypto.randomUUID();
+  backend.makeElsewhere(made, "Old plan", "2025-06-01T09:00:00.000Z");
+  await refreshAccount();
+  await eventually(
+    async () =>
+      (await call("catalog", "account-1")).find((entry) => entry.id === made)
+        ?.createdAt === "2025-06-01T09:00:00.000Z",
+    "the map to come down with its creation time",
+  );
+  // And a map made here tells the cloud when it was made.
+  const here = await call("id");
+  const createdHere = (await call("catalog", "account-1")).find(
+    (entry) => entry.id === here,
+  )?.createdAt;
+  expect(backend.projects.get(here)?.createdAt).toBe(createdHere);
 });
 
 test("logout from another tab fences a delayed getMe response and survives a stale server cookie", async () => {

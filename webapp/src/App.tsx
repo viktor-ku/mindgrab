@@ -871,12 +871,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       },
       undefined,
       queryClient,
-      // The open map's kept copy is announced as it takes the screen.
-      (name, kept) => {
-        if (repository !== owner || disposed) return;
-        showNotice({
-          message: `Changes to “${truncate(name, 30)}”, deleted on another device, are in a copy, “${truncate(kept.name, 40)}”.`,
-        });
+      {
+        // The open map's kept copy is announced as it takes the screen.
+        onKept: (name, kept) => {
+          if (repository !== owner || disposed) return;
+          showNotice({
+            message: `Changes to “${truncate(name, 30)}”, deleted on another device, are in a copy, “${truncate(kept.name, 40)}”.`,
+          });
+        },
+        // A new name being typed is a change, kept with the map's copy.
+        drafting: () => {
+          const name = projectNameDraft()?.trim();
+          return !!name && name !== view().name();
+        },
       },
     );
     if (activeHandle && handleRepository === owner)
@@ -2082,6 +2089,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         // the cloud into it.
         await destination.preferences.sync(api, signal);
         let total = 0;
+        // Maps the account had already, whose ones made here are copies.
+        const held: string[] = [];
         for (;;) {
           const open = untrack(() => {
             const id = openId();
@@ -2100,12 +2109,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                     beforeComplete: (sourceId, targetId) =>
                       swapMutation.mutateAsync({ sourceId, targetId }),
                   },
+                  onHeld: (name) => held.push(name),
                 }
-              : {},
+              : { onHeld: (name) => held.push(name) },
           );
           total += ids.length;
           if (!ids.length) break;
         }
+        if (held.length && !signal.aborted)
+          showNotice({
+            message:
+              held.length === 1
+                ? `“${truncate(held[0] || "Untitled map", 30)}” was already in your account, so the one made here is a copy.`
+                : `${held.length} maps were already in your account, so the ones made here are copies.`,
+          });
         return total;
       },
       // Quick retries, then the slow poll and focus refetch below take over.
@@ -5285,27 +5302,33 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // still lead to it: its backup's, while no map here has it. An account's
   // map registers it in the cloud first, as a claimed copy does, so an id
   // another account owns, or one the account's cloud has for another map
-  // not on this device, gives way to a fresh one. `release` gives a
-  // registration back when the map ends up under another id after all.
+  // not on this device, gives way to a fresh one, as does the id of a map
+  // the account deleted. `release` gives a registration back when the map
+  // ends up under another id after all. `ours`: the id is one of the
+  // account's maps, kept on another device, which links to it still mean.
   async function importId(
     owner: ProjectRepository,
     id: string | undefined,
-  ): Promise<{ id: string; release?: () => Promise<void> } | undefined> {
-    if (!id || (await owner.hasProject(id))) return;
+  ): Promise<{ id?: string; release?: () => Promise<void>; ours?: boolean }> {
+    if (!id || (await owner.hasProject(id))) return {};
     if (owner.scope.namespace === ANONYMOUS_NAMESPACE) return { id };
     const ownerId = activeUserId;
-    if (!ownerId || owner.scope.namespace !== accountNamespace(ownerId)) return;
+    if (!ownerId || owner.scope.namespace !== accountNamespace(ownerId))
+      return {};
+    const levels = await owner.preferences.levels(id);
+    // The account keeps this map out of the cloud on another device.
+    if (levels.map.saveInCloud === false) return { ours: true };
     // A map kept out of the cloud must not register, so it can't be checked.
-    if (!savingOf(resolvePreferences(await owner.preferences.levels(id))).cloud)
-      return;
+    if (!savingOf(resolvePreferences(levels)).cloud) return {};
     const api = new LoroApi(undefined, undefined, ownerId, queryClient);
     const signal = AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS);
     try {
       const listed = await api.list(signal);
-      if (listed.some((project) => project.projectId === id)) return;
-      await api.register(id, signal);
+      if (listed.some((project) => project.projectId === id))
+        return { ours: true };
+      await api.register(id, signal, { fresh: true });
     } catch {
-      return;
+      return {};
     }
     return {
       id,
@@ -5340,23 +5363,23 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       const here = !!id && (await importedHere(owner, id));
       const kept = await importId(owner, id);
       if (owner !== repository || disposed) {
-        await kept?.release?.();
+        await kept.release?.();
         return;
       }
       // Its links follow the maps imported earlier under new ids.
       const handle = await owner
         .importContent(
           relinkContent(content, await importReroutes(owner)),
-          kept?.id,
+          kept.id,
         )
         .catch(async (error: unknown) => {
-          await kept?.release?.();
+          await kept.release?.();
           throw error;
         });
       // A map that took its registered id records it; one that could not
       // gives it back, unless another tab's import took it meanwhile.
       // Unrecorded, its sync registers it again, harmlessly.
-      if (kept?.release) {
+      if (kept.release && kept.id) {
         if (handle.id !== kept.id) {
           if (!(await owner.hasProject(kept.id))) await kept.release();
         } else
@@ -5365,9 +5388,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             .then(() => owner.markRegistered(handle.id))
             .catch(() => {});
       }
-      // Its id was taken elsewhere, so it took a fresh one: links to the old
-      // one, from the maps here and those imported later, lead to it.
-      if (id && !here && handle.id !== id && !(await owner.hasProject(id)))
+      // Its id was taken by another account, or by a map the account
+      // deleted, so it took a fresh one: links to the old one, from the maps
+      // here and those imported later, lead to it. Not when the account still
+      // has that map on another device: the links there lead to it.
+      if (
+        id &&
+        !here &&
+        !kept.ours &&
+        handle.id !== id &&
+        !(await owner.hasProject(id))
+      )
         await owner
           .markImportedAs(id, handle.id)
           .then(async () => relinkImported(owner, await importReroutes(owner)))
