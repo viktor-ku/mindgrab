@@ -26,6 +26,8 @@ pub enum StateError {
     ResourceLimit,
     #[error("The update needs missing dependencies; send a complete snapshot")]
     MissingDependencies,
+    #[error("The update is a different document under the same id")]
+    UnrelatedHistory,
     #[error(transparent)]
     Loro(#[from] loro::LoroError),
     #[error(transparent)]
@@ -167,6 +169,39 @@ impl Project {
 
     pub fn version(&self) -> Vec<u8> {
         encode_version(&self.doc.oplog_vv())
+    }
+
+    /// Whether `bytes` are a whole other document: a history that stands on
+    /// its own, from its first change, made by none of the peers that made
+    /// this one. A replica of this document never sends such bytes, even one
+    /// whose changes come from a peer new to it, as those build on changes
+    /// they don't hold. They come from a different map under the same id,
+    /// such as a backup of one imported on another device.
+    pub fn unrelated(&self, bytes: &[u8]) -> bool {
+        let mine = self.doc.oplog_vv();
+        if mine.iter().all(|(_, counter)| *counter == 0) {
+            return false;
+        }
+        let Ok(meta) = LoroDoc::decode_import_blob_meta(bytes, false) else {
+            return false;
+        };
+        if meta
+            .partial_start_vv
+            .iter()
+            .any(|(_, counter)| *counter > 0)
+        {
+            return false;
+        }
+        let theirs = LoroDoc::new();
+        match theirs.import(bytes) {
+            Ok(status) if status.pending.is_none() => {}
+            _ => return false,
+        }
+        let peers = theirs.oplog_vv();
+        peers.iter().any(|(_, counter)| *counter > 0)
+            && peers
+                .iter()
+                .all(|(peer, _)| mine.get(peer).is_none_or(|counter| *counter == 0))
     }
 
     /// Names this document's version by its latest changes: `counter@peer`,

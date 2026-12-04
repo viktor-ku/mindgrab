@@ -304,6 +304,9 @@ class Backend {
     }
     if (operation === "/api/mergeProject.php") {
       const bytes = new Uint8Array(request.postDataBuffer() as Buffer);
+      // Like the server: a different map is not saved into this one.
+      if (record.doc.ready && record.doc.native().unrelated(bytes))
+        return error(409, "unrelated_history");
       const before = record.doc.version();
       record.doc.merge(bytes);
       if (record.doc.version() !== before) {

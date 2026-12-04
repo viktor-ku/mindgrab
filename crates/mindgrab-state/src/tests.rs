@@ -233,6 +233,26 @@ fn malformed_bytes_and_causal_gaps_are_rejected_atomically() {
     assert!(replica.view().unwrap().nodes.is_empty());
     replica.merge(&seed.snapshot().unwrap()).unwrap();
     assert_eq!(replica.view().unwrap(), seed.view().unwrap());
+    // Replicas, and changes from a peer new to the document, are related; a
+    // map made apart under the same id is not.
+    assert!(!current.unrelated(&update));
+    assert!(!current.unrelated(&seed.snapshot().unwrap()));
+    let mut newcomer = Project::from_snapshot(&seed.snapshot().unwrap()).unwrap();
+    let before = newcomer.version();
+    create(&mut newcomer, None, "From a new tab");
+    let known: std::collections::BTreeMap<u64, i32> = serde_json::from_slice(&before).unwrap();
+    let late = newcomer
+        .doc
+        .export(ExportMode::updates_owned(known.into_iter().collect()))
+        .unwrap();
+    assert!(!current.unrelated(&late));
+    let apart = Project::new("Apart").unwrap();
+    assert!(current.unrelated(&apart.snapshot().unwrap()));
+    assert!(
+        !Project::from_snapshot(&apart.snapshot().unwrap())
+            .unwrap()
+            .unrelated(&apart.snapshot().unwrap())
+    );
 }
 
 fn note(project: &Project, id: &str) -> String {

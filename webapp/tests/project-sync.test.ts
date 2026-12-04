@@ -137,6 +137,9 @@ class Server extends LoroApi {
   }
   override async merge(_id: string, bytes: Uint8Array) {
     this.#refuse();
+    // The backend's 409 for a different map saved under this one's id.
+    if (this.doc.ready && this.doc.native().unrelated(bytes))
+      throw new SyncError("Conflict", "blocked", "unrelated_history");
     this.merges.push(bytes.slice());
     try {
       this.receive(bytes);
@@ -496,6 +499,26 @@ test("a cloud copy that is a different map under this map's id is not merged: th
   expect(doc.view().nodes.map((node) => node.text)).toEqual(["Shared 🌲"]);
   expect(server.doc.view().nodes.map((node) => node.text)).toEqual(["Theirs"]);
   expect(server.merges).toHaveLength(0);
+  expect(sync.status.status).toBe("disabled");
+});
+
+test("a first save into a cloud copy another device took for a different map meanwhile is refused, and this device's map is kept whole", async () => {
+  const { doc, server, sync, repo } = fixture();
+  // The cloud copy reads empty; another device's map lands there before this
+  // device's first save.
+  const read = server.changes.bind(server);
+  server.changes = async (...args) => {
+    const reply = await read(...args);
+    server.changes = read;
+    server.receive(
+      createProjectDocument(doc.id, "Planning", { text: "Theirs" }).snapshot(),
+    );
+    return reply;
+  };
+  await sync.syncNow();
+  expect(repo.kept).toEqual([{ from: doc.id, texts: ["Shared 🌲"] }]);
+  expect(repo.removed).toEqual([doc.id]);
+  expect(server.doc.view().nodes.map((node) => node.text)).toEqual(["Theirs"]);
   expect(sync.status.status).toBe("disabled");
 });
 

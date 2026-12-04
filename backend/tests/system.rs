@@ -300,6 +300,15 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
     assert_eq!(committed.view().unwrap(), original.view().unwrap());
     let duplicate = upload(&f, &alice, id, &original).await;
     assert_eq!(duplicate.json::<Value>().await.unwrap()["revision"], "1");
+    // A different map, made apart under the same id, is not saved into it.
+    let apart = Project::new("Planning").unwrap();
+    let unrelated = upload(&f, &alice, id, &apart).await;
+    assert_eq!(unrelated.status(), 409);
+    assert_eq!(
+        unrelated.json::<Value>().await.unwrap()["error"]["code"],
+        "unrelated_history"
+    );
+    assert_eq!(baseline(&f, &alice, id).await.1, "1");
     let mut a = Project::from_snapshot(&original.snapshot().unwrap()).unwrap();
     let mut b = Project::from_snapshot(&original.snapshot().unwrap()).unwrap();
     a.apply(Command::EditText {

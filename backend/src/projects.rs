@@ -584,6 +584,11 @@ async fn merge(
                 mindgrab_state::Project::from_snapshot(&bytes)?
             };
             let before = project.version();
+            // A different map saved under the id, such as two devices'
+            // copies of one backup, would show every idea of both.
+            if prior.is_some() && !bytes.is_empty() && project.unrelated(&bytes) {
+                return Err(mindgrab_state::StateError::UnrelatedHistory.into());
+            }
             if !bytes.is_empty() {
                 project.merge(&bytes)?;
             }

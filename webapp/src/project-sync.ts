@@ -101,36 +101,16 @@ function committedVersion(id: string, snapshot: Uint8Array) {
     remote.destroy();
   }
 }
-// The peers whose changes a native version holds. Its keys are strings, so
-// no peer loses precision.
-const peersOf = (version: Uint8Array) =>
-  Object.keys(JSON.parse(new TextDecoder().decode(version)));
 // Whether `data`, the cloud's copy of the document's map, is a different map
-// under the same id: neither holds a single change the other made. A backup
-// imports as new changes, so a backup of a map that never reached the cloud,
-// imported on another device and saved to the cloud from there, is one. An
-// answer that builds on changes the cloud copy lacks shares history.
+// under the same id: a history of its own, made by none of the peers that
+// made this one. A backup imports as new changes, so a backup of a map that
+// never reached the cloud, imported on another device and saved to the cloud
+// from there, is one. The cloud refuses to save such a map into another
+// ("unrelated_history"), for a device that read the copy before it was there.
 function foreignCopy(doc: ProjectDocument, data: Uint8Array) {
-  if (!doc.ready || !data.length) return false;
-  let remote: ProjectDocument;
-  try {
-    remote = openProjectDocument(doc.id, [data]);
-  } catch {
-    return false;
-  }
-  try {
-    const theirs = new Set(peersOf(remote.native().version()));
-    const ours = peersOf(doc.native().version());
-    return (
-      theirs.size > 0 &&
-      ours.length > 0 &&
-      !ours.some((peer) => theirs.has(peer))
-    );
-  } finally {
-    remote.destroy();
-  }
+  return doc.ready && !!data.length && doc.native().unrelated(data);
 }
-// Thrown by a read that found the cloud copy is another map; see `foreignCopy`.
+// Thrown when the cloud copy is another map; see `foreignCopy`.
 class ForeignCopy extends Error {}
 // Whether the document holds anything the cloud copy at `committed` lacks.
 function unsaved(doc: ProjectDocument, committed?: Uint8Array) {
@@ -537,6 +517,10 @@ export class ProjectSync {
       try {
         receipt = await this.api.merge(this.handle.id, upload, signal);
       } catch (error) {
+        // The cloud copy is another map: one saved under this id by another
+        // device since this one read it empty (see `foreignCopy`).
+        if (error instanceof SyncError && error.code === "unrelated_history")
+          throw new ForeignCopy();
         // The cloud copy no longer holds what these changes build on: it was
         // deleted and created again since it was read. Send the whole
         // document, once.

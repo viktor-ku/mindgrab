@@ -62,6 +62,10 @@ impl From<mindgrab_state::StateError> for ApiError {
         let code = match error {
             mindgrab_state::StateError::ResourceLimit => "resource_limit",
             mindgrab_state::StateError::MissingDependencies => "missing_dependencies",
+            // Another map holds the id: the save belongs elsewhere.
+            mindgrab_state::StateError::UnrelatedHistory => {
+                return Self::new(StatusCode::CONFLICT, "unrelated_history");
+            }
             _ => "invalid_document",
         };
         Self::new(StatusCode::UNPROCESSABLE_ENTITY, code)
