@@ -131,8 +131,15 @@ export class LoroApi {
     );
   }
 
-  async remove(id: string, signal: AbortSignal) {
-    await this.#json("deleteProject.php", { projectId: id }, signal);
+  // `keptOut`: the map only leaves the cloud, its cloud saving turned off,
+  // and turning it on again brings it back. Otherwise the map was deleted,
+  // and no device brings it back under its id.
+  async remove(
+    id: string,
+    signal: AbortSignal,
+    { keptOut = false }: { keptOut?: boolean } = {},
+  ) {
+    await this.#json("deleteProject.php", { projectId: id, keptOut }, signal);
   }
 
   list(signal: AbortSignal) {

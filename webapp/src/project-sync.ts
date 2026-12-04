@@ -446,7 +446,7 @@ export class ProjectSync {
         // The account keeps the map in the cloud after all, such as one
         // another device just put there: its copy stays, and this one syncs.
         if (this.handle.saving.cloud) return this.#sync(signal);
-        await this.api.remove(this.handle.id, signal);
+        await this.api.remove(this.handle.id, signal, { keptOut: true });
         signal.throwIfAborted();
         await this.repository.markUnregistered(this.handle.id);
         this.#registered = false;
@@ -486,7 +486,17 @@ export class ProjectSync {
       }
       const createdAt = await this.repository.createdAt(this.handle.id);
       this.#alive(signal);
-      await this.api.register(this.handle.id, signal, { createdAt });
+      try {
+        await this.api.register(this.handle.id, signal, { createdAt });
+      } catch (error) {
+        // The account deleted a map under this id, such as a copy of this
+        // one from a backup, and its id takes no map again; or another
+        // account holds it. This device's map is kept under a new id, as for
+        // a map deleted on another device.
+        if (error instanceof SyncError && error.code === "project_id_conflict")
+          throw new SyncError(error.message, "blocked", "project_deleted");
+        throw error;
+      }
       this.#alive(signal);
       await this.repository.markRegistered(this.handle.id);
       this.#alive(signal);

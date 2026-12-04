@@ -37,6 +37,15 @@ struct Stored {
 struct ProjectId {
     project_id: Uuid,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Delete {
+    project_id: Uuid,
+    // The map only leaves the cloud: its cloud saving was turned off, and
+    // turning it on again brings it back. Otherwise the map was deleted, and
+    // its ID never takes a map again. Older apps omit it.
+    kept_out: Option<bool>,
+}
 /// What a merge or command left stored.
 struct Merged {
     snapshot: Vec<u8>,
@@ -72,6 +81,7 @@ struct Create {
     // map's other devices may still hold its history and would merge it into
     // a new map under its ID, such as one restored from a backup; turning a
     // map's cloud saving back on brings back the same map, so it omits this.
+    // Without it, a map deleted outright stays deleted all the same.
     fresh: Option<bool>,
     // When the map was made, in milliseconds since 1970, if before now.
     created_at: Option<i64>,
@@ -318,8 +328,8 @@ pub async fn rpc(
             let quota = app.config.quota;
             let mut tx = app.pool.begin().await?;
             let usage = usage(&mut tx, user.id, None).await?;
-            let existing: Option<(i64, bool, Option<String>)> = sqlx::query_as(
-                "SELECT owner_id,deleted,name FROM mindgrab_loro.projects WHERE id=$1 FOR UPDATE",
+            let existing: Option<(i64, bool, Option<String>, Option<bool>)> = sqlx::query_as(
+                "SELECT owner_id,deleted,name,kept_out FROM mindgrab_loro.projects WHERE id=$1 FOR UPDATE",
             )
             .bind(args.project_id)
             .fetch_optional(&mut *tx)
@@ -328,12 +338,17 @@ pub async fn rpc(
                 Some((owner, ..)) if owner != user.id => {
                     return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                 }
-                Some((_, false, name)) => name,
-                Some((_, true, _)) if args.fresh == Some(true) => {
+                Some((_, false, name, _)) => name,
+                // A map deleted outright: a device that still has a map under
+                // its ID, such as one that never reached the cloud, keeps it
+                // under a new ID rather than bring the deleted map back.
+                Some((_, true, _, kept_out))
+                    if args.fresh == Some(true) || kept_out == Some(false) =>
+                {
                     return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                 }
                 // Its ID is the account's already, so only the map counts.
-                Some((_, true, name)) => {
+                Some((_, true, name, _)) => {
                     if usage.projects >= quota.projects {
                         return Err(ApiError::quota_exceeded());
                     }
@@ -364,10 +379,15 @@ pub async fn rpc(
             Ok(Json(record(args.project_id, name)).into_response())
         }
         "deleteProject" => {
-            let args: ProjectId = parse(&headers, &body)?;
+            let args: Delete = parse(&headers, &body)?;
             let mut tx = app.pool.begin().await?;
             // Deleting the cloud copy also revokes its share link.
-            sqlx::query("UPDATE mindgrab_loro.projects SET snapshot=NULL,name=NULL,share_token=NULL,shared_snapshot=NULL,shared_revision=NULL,deleted=true,revision=revision+1,updated_at=now() WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(args.project_id).bind(user.id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE mindgrab_loro.projects SET snapshot=NULL,name=NULL,share_token=NULL,shared_snapshot=NULL,shared_revision=NULL,deleted=true,kept_out=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(args.project_id).bind(user.id).bind(args.kept_out).execute(&mut *tx).await?;
+            // A map deleted while its cloud copy was already gone, kept out
+            // of the cloud, is deleted for good all the same.
+            if args.kept_out == Some(false) {
+                sqlx::query("UPDATE mindgrab_loro.projects SET kept_out=false WHERE id=$1 AND owner_id=$2 AND deleted").bind(args.project_id).bind(user.id).execute(&mut *tx).await?;
+            }
             notify(&mut tx, user.id, args.project_id).await?;
             tx.commit().await?;
             Ok(Json(json!({"deleted":true})).into_response())

@@ -52,6 +52,11 @@ CREATE INDEX IF NOT EXISTS projects_owner ON mindgrab_loro.projects(owner_id,id)
 -- When the map was made, as the device that registered it says, never later
 -- than its registration. NULL for maps registered before this was kept.
 ALTER TABLE mindgrab_loro.projects ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
+-- Why a deleted map's cloud copy went: true when its cloud saving was turned
+-- off, which turning it on again undoes; false when the map itself was
+-- deleted, which nothing brings back under its ID. NULL for copies deleted
+-- before this was kept, which come back as before.
+ALTER TABLE mindgrab_loro.projects ADD COLUMN IF NOT EXISTS kept_out BOOLEAN;
 -- A project's "anyone with the link can view" token. NULL keeps it private.
 ALTER TABLE mindgrab_loro.projects ADD COLUMN IF NOT EXISTS share_token TEXT UNIQUE;
 -- What share link viewers load: the map at `shared_revision` without its edit
