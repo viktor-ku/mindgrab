@@ -853,6 +853,24 @@ test("the idea the arrow keys select is said to a screen reader, map and all", a
   expect(await status.getAttribute("role")).toBe("status");
 });
 
+test("keys typed at machine speed after the picker's Enter never name a map", async () => {
+  const { idea } = await twoMaps();
+  await node(idea).click();
+  // As fast as keys come, before the picker may have read the maps.
+  await page.keyboard.press("Alt+l");
+  await page.keyboard.type("Recipes");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Kitchen stuff");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(500);
+  expect(await page.getByText(/RecipesKitchen/).count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await projectMenu("Open map");
+  const list = page.locator("#saved-projects");
+  await list.waitFor();
+  expect(await list.getByText(/Kitchen/).count()).toBe(0);
+});
+
 test("the picker closed by its idea's delete in another tab says why", async () => {
   const { home, idea } = await twoMaps();
   await node(idea).click();

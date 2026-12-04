@@ -135,7 +135,8 @@ function PickerBody(props: LinkMapPickerProps) {
   });
 
   // An Enter pressed before the maps were read takes the highlighted row once
-  // they are, unless the filter or mode changed since.
+  // they are, unless the mode changed since. Keys typed after it don't reach
+  // the filter: they would choose, or name, something not asked for.
   const [enterWaiting, setEnterWaiting] = createSignal(false);
   createEffect(() => {
     if (!enterWaiting() || !props.maps) return;
@@ -231,6 +232,9 @@ function PickerBody(props: LinkMapPickerProps) {
           aria-autocomplete="list"
           aria-activedescendant={active() >= 0 ? optionId(active()) : undefined}
           value={query()}
+          onBeforeInput={(e) => {
+            if (enterWaiting()) e.preventDefault();
+          }}
           onInput={(e) => {
             setQuery(e.currentTarget.value);
             setChosen(undefined);
