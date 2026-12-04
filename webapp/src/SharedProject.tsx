@@ -580,17 +580,26 @@ export function SharedProject(props: { token: string }) {
         gcTime: 5 * 60_000,
       }),
   }));
-  // The map being read to open, which its Open button shows.
-  const openingMap = () =>
-    openMutation.isPending ? openMutation.variables?.token : undefined;
   // Counts changes of selection, so an open the viewer moved on from stays
   // stale even once its idea is selected again.
-  let selections = 0;
-  createEffect(on(selectedId, () => selections++, { defer: true }));
+  const [selections, setSelections] = createSignal(0);
+  createEffect(
+    on(selectedId, () => setSelections((count) => count + 1), {
+      defer: true,
+    }),
+  );
+  let openAskedAt = -1;
+  // The map being read to open, which its Open button shows, until the
+  // viewer moves on from it.
+  const openingMap = () =>
+    openMutation.isPending && selections() === openAskedAt
+      ? openMutation.variables?.token
+      : undefined;
   function openShared(map: SharedMap) {
     if (map.token === props.token) return;
     const here = router.history.location;
-    const asked = selections;
+    const asked = untrack(selections);
+    openAskedAt = asked;
     openMutation.mutate(map, {
       // Only the open asked for last gets here: an earlier, slower read
       // gives way to it.
@@ -598,7 +607,7 @@ export function SharedProject(props: { token: string }) {
         // Moved on meanwhile (Back, another map, another idea): this open
         // is stale.
         if (router.history.location.href !== here.href) return;
-        if (selections !== asked) return;
+        if (untrack(selections) !== asked) return;
         go(map, here);
       },
     });

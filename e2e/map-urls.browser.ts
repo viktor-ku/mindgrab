@@ -437,6 +437,17 @@ test("Left Arrow from a map in Open map goes back up to Open map", async () => {
   expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
     true,
   );
+  // Escape from a map goes back up the same way, leaving the menu open.
+  await page.keyboard.press("ArrowRight");
+  await page.locator("#saved-projects").waitFor();
+  await page
+    .getByRole("menuitem", { name: new RegExp(` · ${home.slice(0, 8)}$`) })
+    .focus();
+  await page.keyboard.press("Escape");
+  await page.locator("#saved-projects").waitFor({ state: "hidden" });
+  expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
+    true,
+  );
 });
 
 test("the trail to a map deleted in another tab says so, and stays put", async () => {
@@ -1036,6 +1047,32 @@ test("a Retry that works hands the keys back to the shared map", async () => {
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("map-canvas"),
   );
+});
+
+test("an open the shared viewer moved on from no longer shows as opening", async () => {
+  await sharedMaps();
+  // Recipes is slow to read, so its open is still waiting.
+  await page.route(/\/api\/getSharedProject\.php$/, async (route) => {
+    const { token } = route.request().postDataJSON() as { token: string };
+    if (token === "recipes-link")
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    return route.fallback();
+  });
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  await idea("Cooking").click();
+  await page.getByRole("button", { name: "Open map" }).click();
+  await page.getByText("Opening…").waitFor();
+  await idea("Home").first().click();
+  await idea("Cooking").click();
+  // Selecting it again doesn't bring the dropped open back.
+  const open = page.getByRole("button", { name: /^(Open map|Opening…)$/ });
+  await open.waitFor();
+  expect(await open.textContent()).toBe("Open map");
+  await page.waitForTimeout(1800);
+  expect(await page.evaluate(() => location.hash)).toBe("#/s/home-link");
 });
 
 test("keys reach a shared map at once after Ctrl+Enter and after Back", async () => {

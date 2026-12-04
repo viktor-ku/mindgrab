@@ -546,7 +546,13 @@ export function Node(props: {
                     fallback={<span class="sr-only"> (map)</span>}
                   >
                     {(name) => (
-                      <small class="map-idea-subtitle">{name()}</small>
+                      <>
+                        {/* The other states say "map" themselves. */}
+                        <Show when={props.map?.kind === "ready"}>
+                          <span class="sr-only"> map:</span>
+                        </Show>
+                        <small class="map-idea-subtitle">{name()}</small>
+                      </>
                     )}
                   </Show>
                 </span>
@@ -4514,6 +4520,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (idea && !details().has(idea)) {
       takenAt = performance.now();
       untrack(finishLinking);
+      showNotice({ message: "The idea you were linking was deleted" });
     }
   });
   createEffect(
@@ -6889,6 +6896,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       }}
     />
   );
+  // Closes the list of maps and hands focus to its Open map toggle, found
+  // before the list leaves the menu.
+  function closeSavedProjects(list: HTMLElement) {
+    const toggle = list.parentElement?.querySelector(
+      '[aria-controls="saved-projects"]',
+    );
+    setShowLoad(false);
+    if (toggle instanceof HTMLElement) toggle.focus();
+  }
   const OpenMapItems = () => (
     <>
       <button
@@ -6949,17 +6965,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         <ul
           id="saved-projects"
           aria-label="Saved maps"
-          // Left from a map goes back up to Open map, as out of a submenu.
+          // Left or Escape from a map goes back up to Open map, as out of a
+          // submenu; the menu stays open.
+          ref={(el) => closeOnEscape(el, () => closeSavedProjects(el))}
           onKeyDown={(e) => {
             if (e.key !== "ArrowLeft") return;
             e.preventDefault();
             e.stopPropagation();
-            // Found before the list closes and leaves the menu.
-            const toggle = e.currentTarget.parentElement?.querySelector(
-              '[aria-controls="saved-projects"]',
-            );
-            setShowLoad(false);
-            if (toggle instanceof HTMLElement) toggle.focus();
+            closeSavedProjects(e.currentTarget);
           }}
           class="mx-1 mb-1 max-h-60 overflow-y-auto rounded-lg bg-stone-50 p-1 text-sm"
         >

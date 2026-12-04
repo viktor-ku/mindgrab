@@ -826,6 +826,39 @@ test("a map idea named as its map still says it is a map", async () => {
   expect(await button.textContent()).toBe("Cooking (map)");
 });
 
+test("a map idea named apart from its map says it is a map before the map's name", async () => {
+  const { idea } = await twoMaps();
+  await link(idea, "Recipes");
+  const button = node(idea).locator("button[aria-pressed]");
+  expect(await button.textContent()).toBe("Cooking map:Recipes");
+  expect(await node(idea).locator(".map-idea-subtitle").textContent()).toBe(
+    "Recipes",
+  );
+});
+
+test("the picker closed by its idea's delete in another tab says why", async () => {
+  const { home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  const first = page;
+  const second = await context.newPage();
+  page = second;
+  try {
+    await page.goto(first.url());
+    await ready();
+    await openMap(home);
+    await node(idea).click();
+    await page.keyboard.press("Delete");
+    await node(idea).waitFor({ state: "detached" });
+  } finally {
+    page = first;
+  }
+  await second.close();
+  await picker().waitFor({ state: "hidden" });
+  await notice("The idea you were linking was deleted").waitFor();
+});
+
 test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => {
   const { recipes, idea } = await twoMaps();
   await node(idea).click();
