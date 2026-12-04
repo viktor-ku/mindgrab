@@ -467,13 +467,52 @@ test("Down from Open map's filter goes into the list, and Escape on it goes back
   await page.waitForFunction(() =>
     document.getElementById("saved-projects")?.contains(document.activeElement),
   );
-  // Back to the filter, then Escape on it, empty, closes only the list.
-  await filter.focus();
+  // Up from the first map goes back to the filter; Escape on it, empty,
+  // closes only the list.
+  await page.keyboard.press("ArrowUp");
+  expect(await filter.evaluate((el) => el === document.activeElement)).toBe(
+    true,
+  );
   await page.keyboard.press("Escape");
   await page.locator("#saved-projects").waitFor({ state: "hidden" });
   const toggle = page.getByRole("menuitem", { name: "Open map" }).first();
   expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
     true,
+  );
+});
+
+test("a map row with the keys in Open map, its map deleted in another tab, hands them to the row in its place", async () => {
+  const { recipes } = await twoMaps();
+  const pantry = await newMap("Pantry");
+  await openMap(recipes);
+  await opened(recipes);
+  await projectMenu("Open map");
+  const row = page.getByRole("menuitem", {
+    name: new RegExp(` · ${pantry.id.slice(0, 8)}$`),
+  });
+  await row.focus();
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${pantry.id}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction(
+    (id) => window.harness.projectId() === id,
+    pantry.id,
+  );
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    pantry.id,
+  );
+  await other.close();
+  await row.waitFor({ state: "detached" });
+  await page.waitForFunction(() =>
+    document.getElementById("saved-projects")?.contains(document.activeElement),
   );
 });
 

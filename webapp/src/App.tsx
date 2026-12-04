@@ -3175,6 +3175,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   });
   // The map row with the keys, which a redrawn list gives them back to.
   let focusedMapRow: string | undefined;
+  let focusedMapIndex = 0;
   createEffect(
     on(
       () => [listedProjects(), showLoad()] as const,
@@ -3184,11 +3185,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         if (!shown || !id) return;
         queueMicrotask(() => {
           if (document.activeElement !== document.body) return;
-          document
-            .querySelector<HTMLElement>(
-              `#saved-projects [data-map-id="${CSS.escape(id)}"]`,
-            )
-            ?.focus();
+          const list = document.getElementById("saved-projects");
+          if (!list) return;
+          // Its row, or, when its map went, the row now in its place, or
+          // Open map when the list is empty.
+          const rows = [
+            ...list.querySelectorAll<HTMLElement>("button[data-map-id]"),
+          ];
+          const row =
+            rows.find((other) => other.dataset.mapId === id) ??
+            rows[Math.min(focusedMapIndex, rows.length - 1)];
+          if (row) row.focus();
+          else closeSavedProjects(list);
         });
       },
       { defer: true },
@@ -7121,8 +7129,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           // submenu; the menu stays open.
           ref={(el) => closeOnEscape(el, () => closeSavedProjects(el))}
           onFocusIn={(e) => {
-            focusedMapRow =
-              (e.target as HTMLElement).dataset.mapId ?? focusedMapRow;
+            const id = (e.target as HTMLElement).dataset.mapId;
+            if (!id) return;
+            focusedMapRow = id;
+            focusedMapIndex = [
+              ...e.currentTarget.querySelectorAll("button[data-map-id]"),
+            ].indexOf(e.target as Element);
           }}
           onFocusOut={(e) => {
             // Left for another control; a row redrawn under the keys loses
@@ -7130,6 +7142,23 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             if (e.relatedTarget) focusedMapRow = undefined;
           }}
           onKeyDown={(e) => {
+            // Up from the first map goes back to the filter above it.
+            if (e.key === "ArrowUp") {
+              const filter =
+                e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                  '[aria-label="Filter maps"]',
+                );
+              if (
+                filter &&
+                e.target ===
+                  e.currentTarget.querySelector("button[data-map-id]")
+              ) {
+                e.preventDefault();
+                e.stopPropagation();
+                filter.focus();
+              }
+              return;
+            }
             if (e.key !== "ArrowLeft") return;
             e.preventDefault();
             e.stopPropagation();
