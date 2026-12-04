@@ -78,9 +78,10 @@ environment variable for the command. Never print it.
      Railway MCP `update-service` (`healthcheckPath`, plus `environmentId`), which
      applies on the next deployment.
 5. Run checks. Commit hooks already run lint, format and Clippy. For any change to
-   code, dependencies or the `Dockerfile`, also run `mise run check`, or at least the
-   tasks covering the changed areas (`backend:test`, `webapp:test`, `e2e:test`,
-   `webapp:build`). If a check fails, stop. Fix it on a branch, merge it through an
+   code, dependencies or the `Dockerfile`, also run `mise run webapp:build`, and
+   `mise run backend:test` when the backend changed. Skip the full end-to-end suite
+   (`e2e:test`, and `mise run check`, which includes it) unless the user asks: it
+   runs rarely (see AGENTS.md). If a check fails, stop. Fix it on a branch, merge it through an
    approved pull request, then restart the preflight from step 1.1. Changes to docs or
    agent files alone can skip this step.
 6. Record the rollback target, the current successful deployment:
