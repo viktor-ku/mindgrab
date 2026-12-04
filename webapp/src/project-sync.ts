@@ -609,9 +609,10 @@ export class ProjectSync {
     let version: Uint8Array | undefined;
     if (update || reply.data) {
       const data = decodeBase64(reply.data);
-      // Without a marker, this device has not read the cloud copy since it
-      // registered the map: the copy may be another map's.
-      if (!this.#cloud && foreignCopy(doc, data)) throw new ForeignCopy();
+      // Until the cloud holds something of this device's, the copy may be
+      // another map's: one saved there since this device read it empty, as
+      // while this device's first save failed.
+      if (!this.#committed && foreignCopy(doc, data)) throw new ForeignCopy();
       try {
         doc.merge(data, ORIGIN.remote);
       } catch (error) {
