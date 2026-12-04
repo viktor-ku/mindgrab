@@ -876,7 +876,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         onKept: (name, kept) => {
           if (repository !== owner || disposed) return;
           showNotice({
-            message: `Changes to “${truncate(name, 30)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
+            message: `Changes to “${truncate(name, 24)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
           });
         },
         // A new name being typed is a change, kept with the map's copy.
@@ -1367,6 +1367,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (!switchMutation.isPending) switchMutation.mutate(ids);
   }
 
+  // When the map was taken from under the keys by something the user didn't
+  // do here (another tab or device deleting it, Back with the picker open):
+  // an Enter meant for what was there makes no idea in what replaced it.
+  let takenAt = Number.NEGATIVE_INFINITY;
+  let takingMap = false;
   async function performAccountChanged(state: SessionState) {
     if (disposed) return;
     setAccount(state);
@@ -1433,6 +1438,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       }
       return;
     }
+    // Another tab signed out or in as someone else: the map goes from under
+    // the keys, and an Enter meant for it makes nothing in the next one.
+    if (previousHandle) takingMap = true;
     finishWriting();
     finishProjectName();
     handleRepository = nextRepository;
@@ -1480,10 +1488,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         setStorageMessage(
           "Could not open this account’s local maps. Retry local saving.",
         );
+    } finally {
+      takingMap = false;
     }
     if (repository === nextRepository && !disposed) {
       startCloud();
       void refreshClaims();
+      // This tab's own sign-in or sign-out reloads the page, so a change
+      // that finds a map open here came from another tab.
+      if (previousHandle && (state.status === "anonymous" || nextUserId))
+        showNotice({
+          message: nextUserId
+            ? `Signed in as ${truncate(state.user?.name || state.user?.email || "another account", 40)} in another tab`
+            : "Signed out in another tab",
+        });
     }
   }
 
@@ -4389,11 +4407,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   let enterDown = false;
   let pickerKeyHeld = false;
   let pickerClosedAt = Number.NEGATIVE_INFINITY;
-  // When the map was taken from under the keys by something the user didn't
-  // do here (another tab or device deleting it, Back with the picker open):
-  // an Enter meant for what was there makes no idea in what replaced it.
-  let takenAt = Number.NEGATIVE_INFINITY;
-  let takingMap = false;
   createEffect(
     on(
       () => doc().id,
@@ -5012,7 +5025,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   function keptLabel(name: string) {
     const suffix = " (kept from this device)";
     return name.endsWith(suffix)
-      ? `${truncate(name.slice(0, -suffix.length), 30)}${suffix}`
+      ? `${truncate(name.slice(0, -suffix.length), 24)}${suffix}`
       : truncate(name, 40);
   }
 
@@ -5147,7 +5160,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     showNotice({
       message:
         elsewhere === "device"
-          ? `“${label}” was deleted on another device${keptName ? `. Your changes are in a copy, “${keptLabel(keptName)}”.` : ""}`
+          ? keptName
+            ? `“${truncate(name, 24)}” was deleted on another device. Your changes are in a copy, “${keptLabel(keptName)}”.`
+            : `“${label}” was deleted on another device`
           : elsewhere
             ? `“${label}” was deleted in another tab`
             : `Deleted “${label}”`,
@@ -6194,6 +6209,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       // An open menu owns the keyboard; its own Esc handling closes it.
       if (contextMenu() || menuOpen() || inOpenMenu(e.target)) return;
+      // Letters typed for a map taken from under the keys don't start
+      // rewriting an idea in the one that replaced it.
+      if (
+        performance.now() - takenAt < 1500 &&
+        e.key.length === 1 &&
+        !(e.ctrlKey || e.metaKey || e.altKey)
+      ) {
+        e.preventDefault();
+        return;
+      }
       // While search is open the map ignores every key but Esc, which closes
       // it from anywhere.
       if (searchOpen()) {
@@ -7719,9 +7744,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               data-toolbar
               class="notice pointer-events-none flex min-w-0 items-center gap-3 cursor-default"
             >
-              {/* Up to three lines on a narrow screen rather than one cut
+              {/* Up to four lines on a narrow screen rather than one cut
                   short: the end of a notice often says what to do. */}
-              <span class="min-w-0 line-clamp-3">{current().message}</span>
+              <span class="min-w-0 line-clamp-4">{current().message}</span>
               <Show when={current().action}>
                 {(action) => (
                   <button

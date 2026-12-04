@@ -1439,6 +1439,32 @@ test("logout from another tab fences a delayed getMe response and survives a sta
   ).toBe(false);
 });
 
+test("signing out in another tab says so here, and an Enter typed for the map it left makes no idea", async () => {
+  await login();
+  await rename("Typing here");
+  await cloudSaved();
+  const other = await context.newPage();
+  await other.goto(appUrl);
+  await ready(other);
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await page.locator("[data-node-id]").first().click();
+  await page.keyboard.press("Tab");
+  await page.getByRole("textbox", { name: "Node text" }).waitFor();
+  await page.keyboard.type("Half");
+  await signOut(other);
+  await page.getByRole("button", { name: "Sign in", exact: true }).waitFor();
+  await page
+    .locator(".notice")
+    .getByText("Signed out in another tab", { exact: true })
+    .waitFor();
+  const before = await shownTexts();
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("x");
+  await page.waitForTimeout(300);
+  expect(await shownTexts()).toEqual(before);
+});
+
 test("anonymous projects with cloud saving off migrate locally without ever being uploaded", async () => {
   const id = await call("id");
   await call("setSaving", { local: true, cloud: false });
