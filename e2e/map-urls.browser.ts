@@ -1758,6 +1758,64 @@ test("a phone's trail shows the whole name of the map it goes back to, beside a 
   await page.setViewportSize({ width: 1200, height: 800 });
 });
 
+test("Back after the trail found its map deleted opens the map before it as it was left", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await openMap(recipes);
+  const stock = await addChild(await rootId(), "Stock");
+  await node(stock).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await picker()
+    .getByRole("option", { name: /^New map “Stock”/ })
+    .click();
+  await page.waitForSelector(
+    `[data-node-id="${stock}"][data-map-link="ready"]`,
+  );
+  await openMap(home);
+  // Home → Recipes → Stock.
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await node(stock).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    recipes,
+  );
+  await ready();
+
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${recipes}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction(
+    (map) => window.harness.projectId() === map,
+    recipes,
+  );
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction(
+    (map) => window.harness.projectId() !== map,
+    recipes,
+  );
+  await other.close();
+
+  await trail().getByRole("button").click();
+  await notice(
+    "“Recipes” was deleted, so there is no way back to it",
+  ).waitFor();
+  await page.goBack();
+  await opened(home);
+  await notice("“Recipes” was deleted. Opened “Home”").waitFor();
+  await selectedIs(idea);
+  await addressShows(home);
+});
+
 test("a map on the trail chosen from Open map has no trail that disagrees with Back", async () => {
   const { recipes, home, idea } = await twoMaps();
   await node(idea).click();

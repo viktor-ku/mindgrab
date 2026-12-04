@@ -7,7 +7,7 @@ import {
   setNodeMap,
 } from "./project-document";
 import type { ProjectDocument } from "./project-document";
-import { copyMapPreferences } from "./preferences";
+import { copyMapPreferences, resolvePreferences } from "./preferences";
 import { accountNamespace, ANONYMOUS_NAMESPACE } from "./project-repository";
 import type {
   CatalogEntry,
@@ -230,6 +230,11 @@ export async function claimAnonymousProjects(
   let inCloud: Promise<Set<string>> | undefined;
   const keptOut = async (id: string) =>
     Object.keys((await destination.preferences.levels(id)).map).length > 0;
+  // The account keeps the id out of the cloud, as with all its maps kept out:
+  // another device may hold a map under it that the cloud never saw, which a
+  // copy going to the cloud would merge with.
+  const unseen = async (id: string) =>
+    !resolvePreferences(await destination.preferences.levels(id)).saveInCloud;
   const cloudHas = async (id: string) => {
     inCloud ??= api
       .list(signal)
@@ -340,8 +345,17 @@ export async function claimAnonymousProjects(
         const inAccount =
           !ours && ((await cloudHas(targetId)) || (await keptOut(targetId)));
         held ||= inAccount;
+        // So a map bound for the cloud takes a fresh id in place of its own,
+        // which a backup may have brought from such a device. A fresh id is
+        // the claim's own, and needs no such care.
+        const mayBeHeld =
+          !ours &&
+          targetId === entry.id &&
+          original.saving.cloud &&
+          (await unseen(targetId));
         if (
           inAccount ||
+          mayBeHeld ||
           !(await destination.reserveClaim(
             targetId,
             entry.name,

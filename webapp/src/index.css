@@ -2949,6 +2949,16 @@ kbd {
   background: var(--soft);
   color: var(--ink-2);
 }
+/* Full touch targets, as elsewhere on a phone. */
+@media (pointer: coarse) {
+  .map-peek-open,
+  .map-peek-close {
+    height: 2.5rem;
+  }
+  .map-peek-close {
+    width: 2.5rem;
+  }
+}
 .map-peek-close:hover {
   background: var(--pressed);
   color: var(--ink);

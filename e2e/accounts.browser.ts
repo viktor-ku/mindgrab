@@ -1448,6 +1448,39 @@ test("signing in with a backup of a map the account keeps out of the cloud on an
   expect(backend.projects.has(kept)).toBe(false);
 });
 
+test("signing in with a backup, to an account that keeps all its maps out of the cloud, leaves the other device's map alone", async () => {
+  const kept = crypto.randomUUID();
+  // The account keeps every map out of the cloud: the other device's map
+  // under this id has no row in the cloud, nor any preference of its own.
+  const all = preferenceKey({
+    scope: "global",
+    projectId: null,
+    name: "saveInCloud",
+  });
+  backend
+    .preferencesOf(A.id)
+    .set(all, preferenceRow("global", null, "saveInCloud", false));
+  expect(await upload(backup(kept, "Secret"), false)).toBe(kept);
+  await login();
+  await claimed(kept);
+  const copy = (await call("catalog", "anonymous", true)).find(
+    (entry) => entry.id === kept,
+  )?.claim?.targetId;
+  expect(copy).toBeDefined();
+  expect(copy).not.toBe(kept);
+  await cloudSaved();
+  // Nothing under the other device's id: no preference turning its cloud
+  // saving on, and no map in the cloud.
+  expect(
+    backend
+      .preferencesOf(A.id)
+      .get(
+        preferenceKey({ scope: "map", projectId: kept, name: "saveInCloud" }),
+      ),
+  ).toBeUndefined();
+  expect(backend.projects.has(kept)).toBe(false);
+});
+
 test("a map deleted on another device leaves this one within seconds, though it isn't open", async () => {
   const { recipes, home } = await linkedMaps();
   backend.deleteElsewhere(recipes);

@@ -4137,12 +4137,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           into?.to === map &&
           (await into.owner.isDeleted(map).catch(() => false));
         if (!wanted()) return;
-        showNotice({
-          message: deleted
-            ? `“${truncate(into.toName, 40)}” was deleted`
-            : MAP_NOT_HERE,
-        });
-        if (into?.to === map && !forward) skippedStep = into;
+        const message = deleted
+          ? `“${truncate(into.toName, 40)}” was deleted`
+          : MAP_NOT_HERE;
+        showNotice({ message });
+        if (into?.to === map && !forward) {
+          skippedStep = into;
+          // The map Back goes on to keeps this said as it opens.
+          if (deleted)
+            passedDeleted = {
+              names: [`“${truncate(into.toName, 40)}”`],
+              message,
+              at: Date.now(),
+            };
+        }
         return leaveDeadEntry();
       }
       if (step) setMapTrail((trail) => [...trail, step]);
@@ -4155,6 +4163,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       } finally {
         dropIntent(map);
       }
+      // Back past a map the trail button found deleted shows the map before
+      // it as it was left, as Back along the trail does.
+      if (!step && skipped?.from === map && doc().id === map)
+        returnAlong(skipped);
       // Forward shows the map as Back left it.
       const left = step && ahead?.ahead;
       if (left && doc().id === map) {
