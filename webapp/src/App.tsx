@@ -1389,9 +1389,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // keys, whichever switch makes it, even one started before.
   let switchTakesUntil = Number.NEGATIVE_INFINITY;
   async function performAccountChanged(state: SessionState) {
-    switchTakesUntil = state.elsewhere
-      ? performance.now() + 15_000
-      : Number.NEGATIVE_INFINITY;
+    // Another tab's change reaches here twice, the second time as this
+    // tab's own check: only a change of account made here ends the window.
+    if (state.elsewhere) switchTakesUntil = performance.now() + 15_000;
+    else if (state.user?.id !== activeUserId)
+      switchTakesUntil = Number.NEGATIVE_INFINITY;
     if (disposed) return;
     setAccount(state);
     const nextUserId = state.user?.id;

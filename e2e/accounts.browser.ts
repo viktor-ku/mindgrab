@@ -16,6 +16,7 @@ import type { ProjectDocument } from "../webapp/src/project-document";
 import type { User } from "../webapp/src/auth-session";
 import {
   createProjectDocument,
+  renameProject,
   openProjectDocument,
 } from "../webapp/src/project-document";
 import { PROJECT_FILE_VERSION } from "../webapp/src/project-import-export";
@@ -114,6 +115,14 @@ class Backend {
       createdAt,
     });
     this.deleted.delete(projectId);
+    this.advance(projectId);
+  }
+  // Renames a map's cloud copy, as the account's other device does.
+  renameElsewhere(projectId: string, name: string) {
+    const record = this.projects.get(projectId);
+    if (!record) throw new Error("No such map in the cloud.");
+    renameProject(record.doc, name);
+    record.updatedAt = new Date(this.clock++).toISOString();
     this.advance(projectId);
   }
   // Holds reads of these maps until released.
@@ -1418,6 +1427,18 @@ test("a map deleted on another device leaves this one within seconds, though it 
   expect(await accountMapIds()).toEqual([home]);
 });
 
+test("a map renamed on another device shows its new name here within seconds, though it isn't open", async () => {
+  const { recipes } = await linkedMaps();
+  // Once the pass the sign-in started is long done.
+  await page.waitForTimeout(6000);
+  backend.renameElsewhere(recipes, "Cookbook");
+  // Well before the cloud's next pass, half a minute on.
+  await page
+    .locator(".map-idea-subtitle")
+    .getByText("Cookbook", { exact: true })
+    .waitFor({ timeout: 9000 });
+});
+
 test("a map made on another device shows when it was made, not when it came", async () => {
   await login();
   await cloudSaved();
@@ -1537,6 +1558,49 @@ test("signing back in in another tab says so here, and keys typed as the account
   expect(await page.getByRole("textbox", { name: "Node text" }).count()).toBe(
     0,
   );
+});
+
+test("an Enter as another tab's sign-in lands, long after a sign-out, makes nothing", async () => {
+  await login();
+  await rename("Typing here");
+  await cloudSaved();
+  const account = await shownTexts();
+  const other = await context.newPage();
+  await other.goto(appUrl);
+  await ready(other);
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await signOut(other);
+  await page
+    .locator(".notice")
+    .getByText("Signed out in another tab", { exact: true })
+    .waitFor();
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await eventually(
+    async () => (await name.inputValue()) !== "Typing here",
+    "a blank map, signed out",
+  );
+  await page.locator("[data-node-id]").first().click();
+  // Long after the sign-out, whose own guard has passed.
+  await page.waitForTimeout(1600);
+  backend.nextUser = A;
+  await other.getByRole("button", { name: /Sign in/ }).click();
+  // Enter pressed as soon as the account's map replaces the blank one.
+  await page.waitForFunction(
+    () =>
+      (
+        document.querySelector(
+          '[aria-label="Project name"]',
+        ) as HTMLInputElement | null
+      )?.value === "Typing here",
+    undefined,
+    { polling: "raf", timeout: 15_000 },
+  );
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(await shownTexts()).toEqual(account);
+  await cloudSaved();
 });
 
 test("a picker open as another tab signs in closes, and makes no map in the account", async () => {

@@ -857,7 +857,7 @@ export class CloudWorkspace {
   // another device reaches this one within moments, not with the next pass.
   readonly #watch: QueryObserver<null, Error, null, null, readonly string[]>;
   readonly #stopWatch: () => void;
-  #listedIds?: Set<string>;
+  #listed?: Map<string, string>;
   #authPaused = false;
 
   constructor(
@@ -913,16 +913,24 @@ export class CloudWorkspace {
   }
   async #watchListing(): Promise<null> {
     if (this.#abort.signal.aborted || this.#authPaused) return null;
-    const ids = new Set(
-      (await this.api.list(this.#abort.signal)).map(
-        (project) => project.projectId,
-      ),
+    const listed = new Map(
+      (await this.api.list(this.#abort.signal)).map((project) => [
+        project.projectId,
+        project.revision,
+      ]),
     );
-    const before = this.#listedIds;
-    this.#listedIds = ids;
+    const before = this.#listed;
+    this.#listed = listed;
+    // A map made, deleted or changed on another device (a rename shows on
+    // the ideas linking it) is synced now. The open map syncs itself.
+    const open = this.#active?.handle.id;
     if (
       before &&
-      (before.size !== ids.size || [...ids].some((id) => !before.has(id)))
+      (before.size !== listed.size ||
+        [...listed].some(
+          ([id, revision]) =>
+            !before.has(id) || (id !== open && before.get(id) !== revision),
+        ))
     )
       this.refresh();
     return null;
