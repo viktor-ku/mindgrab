@@ -278,13 +278,16 @@ export function SharedProject(props: { token: string }) {
           followable.isPlaceholderData)),
     false,
   );
-  // When a pointer last went down, so a focus loss it caused is left be.
+  // When and where a pointer last went down, so a focus loss it caused
+  // elsewhere is left be.
   let lastPointerDown = Number.NEGATIVE_INFINITY;
+  let lastPointerTarget: Element | null = null;
   makeEventListener(
     window,
     "pointerdown",
-    () => {
+    (e) => {
       lastPointerDown = performance.now();
+      lastPointerTarget = e.target instanceof Element ? e.target : null;
     },
     { capture: true },
   );
@@ -1066,7 +1069,8 @@ export function SharedProject(props: { token: string }) {
                       if (
                         document.activeElement === document.body &&
                         retry.isConnected &&
-                        performance.now() - lastPointerDown > 100
+                        (performance.now() - lastPointerDown > 100 ||
+                          retry.contains(lastPointerTarget))
                       )
                         retry.focus({ preventScroll: true });
                     });

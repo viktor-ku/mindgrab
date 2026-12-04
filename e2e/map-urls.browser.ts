@@ -1078,6 +1078,18 @@ test("a Retry that fails again keeps the keys on Retry throughout", async () => 
     },
   );
   expect(await onRetry()).toBe(true);
+  // A click on Retry keeps it too.
+  await retry.click();
+  await page.waitForSelector(
+    'button[aria-disabled="true"][title="Check linked maps again"]',
+  );
+  await page.waitForTimeout(100);
+  expect(await onRetry()).toBe(true);
+  await page.waitForSelector(
+    'button[aria-disabled="false"][title="Check linked maps again"]',
+    { timeout: 20_000 },
+  );
+  expect(await onRetry()).toBe(true);
 });
 
 test("Esc on a shared map's Open map button hands the keys to the map", async () => {
