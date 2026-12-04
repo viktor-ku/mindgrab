@@ -1100,6 +1100,38 @@ test("a Retry that fails again keeps the keys on Retry throughout", async () => 
   expect(await onRetry()).toBe(true);
 });
 
+test("a click on Retry from the map keeps the keys on Retry while it checks and fails again", async () => {
+  await sharedMaps();
+  await page.route(/\/api\/getSharedMaps\.php$/, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  const retry = page.getByRole("button", { name: "Retry" });
+  await retry.waitFor({ timeout: 20_000 });
+  await page.evaluate(() =>
+    (document.querySelector(".map-canvas") as HTMLElement).focus(),
+  );
+  const onRetry = () =>
+    page.evaluate(
+      () =>
+        document.activeElement?.getAttribute("title") ===
+        "Check linked maps again",
+    );
+  await retry.click();
+  await page.waitForSelector(
+    'button[aria-disabled="true"][title="Check linked maps again"]',
+  );
+  await page.waitForTimeout(100);
+  expect(await onRetry()).toBe(true);
+  await page.waitForSelector(
+    'button[aria-disabled="false"][title="Check linked maps again"]',
+    { timeout: 20_000 },
+  );
+  await page.waitForTimeout(100);
+  expect(await onRetry()).toBe(true);
+});
+
 test("Esc on a shared map's Open map button hands the keys to the map", async () => {
   await sharedMaps();
   await page.goto("about:blank");

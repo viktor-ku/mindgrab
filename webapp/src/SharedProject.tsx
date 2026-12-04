@@ -18,7 +18,12 @@ import {
   createQuery,
 } from "@tanstack/solid-query";
 import { type HistoryState, useRouter } from "@tanstack/solid-router";
-import { QUICK_RETRIES, queryClient, saveRetryDelay } from "./query-client";
+import {
+  cachedData,
+  QUICK_RETRIES,
+  queryClient,
+  saveRetryDelay,
+} from "./query-client";
 import { Node } from "./App";
 import { track } from "./analytics";
 import {
@@ -119,6 +124,11 @@ export function SharedProject(props: { token: string }) {
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
   }));
+  const snapshotData = () =>
+    cachedData<Awaited<ReturnType<typeof fetchSharedProject>>>(snapshot, [
+      "shared-project",
+      props.token,
+    ]);
   const refetch = () => {
     if (!untrack(revoked)) void snapshot.refetch();
   };
@@ -145,26 +155,21 @@ export function SharedProject(props: { token: string }) {
   // The revision on screen, so what depends on it is read again with it.
   const [shownRevision, setShownRevision] = createSignal<string>();
   createEffect(
-    on(
-      () => snapshot.data,
-      (data) => {
-        if (!data || untrack(revoked)) return;
-        const next = BigInt(data.revision);
-        if (untrack(doc) && next <= revision) return;
-        try {
-          replace(
-            openProjectDocument(data.projectId, [decodeBase64(data.data)]),
-          );
-          revision = next;
-          batch(() => {
-            setShownRevision(data.revision);
-            setBroken(false);
-          });
-        } catch {
-          setBroken(true);
-        }
-      },
-    ),
+    on(snapshotData, (data) => {
+      if (!data || untrack(revoked)) return;
+      const next = BigInt(data.revision);
+      if (untrack(doc) && next <= revision) return;
+      try {
+        replace(openProjectDocument(data.projectId, [decodeBase64(data.data)]));
+        revision = next;
+        batch(() => {
+          setShownRevision(data.revision);
+          setBroken(false);
+        });
+      } catch {
+        setBroken(true);
+      }
+    }),
   );
   // A revoked link stops showing the project, even in an open tab.
   createEffect(() => {
@@ -239,21 +244,33 @@ export function SharedProject(props: { token: string }) {
   // link the owner turns on or off shows without a reload. Every other linked
   // map shows as private.
   const linkedIds = () => view()?.maps() ?? [];
+  type SharedAnswer = { asked: Set<string>; maps: SharedMap[] };
+  const followableKey = () =>
+    ["shared-maps", props.token, shownRevision(), linkedIds()] as const;
   const followable = createQuery(() => {
     const asked = linkedIds();
     return {
-      queryKey: ["shared-maps", props.token, shownRevision(), asked],
+      queryKey: followableKey(),
       queryFn: async ({ signal }: { signal: AbortSignal }) => ({
         asked: new Set(asked),
         maps: await fetchSharedMaps(props.token, signal),
       }),
       enabled: !revoked() && asked.length > 0,
-      // The answer so far stays shown while a newer one is read, so cards
-      // keep their look instead of blinking to loading. Before the first
-      // answer, an empty one: reading no data at all would suspend the page,
-      // blanking the map while a failing lookup is retried.
-      placeholderData: (previous?: { asked: Set<string>; maps: SharedMap[] }) =>
-        previous ?? { asked: new Set<string>(), maps: [] },
+      // Starts from the latest answer for this link, so cards keep their
+      // look while a newer one is read, or an empty one before the first.
+      // It is never without an answer: reading none suspends the page, which
+      // takes the map, and the keys on it, away while a lookup is retried.
+      initialData: (): SharedAnswer =>
+        (queryClient
+          .getQueryCache()
+          .findAll({ queryKey: ["shared-maps", props.token] })
+          .filter((query) => query.state.data !== undefined)
+          .sort((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0]
+          ?.state.data as SharedAnswer | undefined) ?? {
+          asked: new Set<string>(),
+          maps: [],
+        },
+      initialDataUpdatedAt: 0,
       refetchInterval: 60_000,
       retry: (failures: number, error: Error) =>
         failures < QUICK_RETRIES &&
@@ -270,12 +287,9 @@ export function SharedProject(props: { token: string }) {
   const lookupFailed = createMemo<boolean>(
     (failed) =>
       followable.isError ||
-      // Its placeholder counts as success, and the query's fields change one
-      // at a time: only a finished, real answer clears it.
-      (failed &&
-        (followable.isFetching ||
-          !followable.isSuccess ||
-          followable.isPlaceholderData)),
+      // The query's fields change one at a time: only a finished answer
+      // clears it.
+      (failed && (followable.isFetching || !followable.isSuccess)),
     false,
   );
   // When and where a pointer last went down, so a focus loss it caused
@@ -302,9 +316,9 @@ export function SharedProject(props: { token: string }) {
     queueMicrotask(refocus);
     requestAnimationFrame(refocus);
   };
+  const answer = () => cachedData<SharedAnswer>(followable, followableKey());
   const followableMaps = createMemo(
-    () =>
-      new Map((followable.data?.maps ?? []).map((map) => [map.projectId, map])),
+    () => new Map((answer()?.maps ?? []).map((map) => [map.projectId, map])),
   );
   // Each followable map's shape, read through its own link, for the first
   // few: each read is a whole map. The rest, and a shape that can't be read,
@@ -344,7 +358,9 @@ export function SharedProject(props: { token: string }) {
   const shapeOf = createMemo(() => {
     const byToken = new Map<string, MapShape>();
     drawn().forEach((map, index) => {
-      const shape = shapes[index]?.data;
+      const result = shapes[index];
+      const shape =
+        result && cachedData<MapShape>(result, ["shared-map-shape", map.token]);
       if (shape) byToken.set(map.token, shape);
     });
     return byToken;
@@ -360,18 +376,9 @@ export function SharedProject(props: { token: string }) {
         shape: shapeOf().get(followed.token),
       };
     // A map the last answer covered and left out is private; one linked
-    // since is not known until the next answer arrives.
-    const answer = followable.data;
-    if (answer?.asked.has(map)) return { kind: "private" };
-    // A lookup that failed has not said the map is private; the toolbar
-    // offers to ask again.
-    if (
-      followable.isPending ||
-      followable.isPlaceholderData ||
-      followable.isError
-    )
-      return { kind: "loading" };
-    return { kind: "private" };
+    // since is not known until an answer covers it. A lookup that failed has
+    // not said, and the toolbar offers to ask again.
+    return answer()?.asked.has(map) ? { kind: "private" } : { kind: "loading" };
   }
 
   const forest = () => view()?.forest() ?? [];
@@ -767,8 +774,22 @@ export function SharedProject(props: { token: string }) {
   // has them.
   onMount(() => {
     const active = document.activeElement;
-    if (!active || active === document.body)
-      canvas.focus({ preventScroll: true });
+    // The map it replaces may still be on the page, keys and all, and this
+    // one not yet: it takes them once it is there.
+    const other = active?.closest('[aria-label="Shared mind map"]');
+    if (active && active !== document.body && !(other && other !== canvas))
+      return;
+    const take = () => {
+      const now = document.activeElement;
+      if (
+        canvas.isConnected &&
+        (!now || now === document.body || now === active)
+      )
+        canvas.focus({ preventScroll: true });
+    };
+    take();
+    queueMicrotask(take);
+    requestAnimationFrame(take);
   });
   onMount(() => {
     const wheel = (e: WheelEvent) => {
@@ -914,7 +935,7 @@ export function SharedProject(props: { token: string }) {
           <MapLinks
             ids={nodeIds()}
             connection={(id) => connections().get(id)}
-            style={snapshot.data?.linkStyle}
+            style={snapshotData()?.linkStyle}
             color={(connection) => connection.to.color}
           />
           <For each={nodeIds()}>
