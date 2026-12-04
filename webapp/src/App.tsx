@@ -539,7 +539,12 @@ export function Node(props: {
               <Show when={props.map} fallback={props.text || "New idea"}>
                 <span class="map-idea-label">
                   <span data-idea-text>{props.text || "New idea"}</span>
-                  <Show when={subtitle()}>
+                  <Show
+                    when={subtitle()}
+                    // A map named as its idea shows no subtitle; a screen
+                    // reader still hears that the idea stands for a map.
+                    fallback={<span class="sr-only"> (map)</span>}
+                  >
                     {(name) => (
                       <small class="map-idea-subtitle">{name()}</small>
                     )}
@@ -6333,7 +6338,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         !e.altKey &&
         !e.shiftKey &&
         e.key === "Enter" &&
-        selectedMap()
+        // A first map still being made for this idea counts: opening waits.
+        (selectedMap() ||
+          (createMapMutation.isPending &&
+            createMapMutation.variables?.idea === selectedId()))
       ) {
         e.preventDefault();
         void openLinkedMap();
@@ -6901,6 +6909,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         <ul
           id="saved-projects"
           aria-label="Saved maps"
+          // Left from a map goes back up to Open map, as out of a submenu.
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowLeft") return;
+            e.preventDefault();
+            e.stopPropagation();
+            // Found before the list closes and leaves the menu.
+            const toggle = e.currentTarget.parentElement?.querySelector(
+              '[aria-controls="saved-projects"]',
+            );
+            setShowLoad(false);
+            if (toggle instanceof HTMLElement) toggle.focus();
+          }}
           class="mx-1 mb-1 max-h-60 overflow-y-auto rounded-lg bg-stone-50 p-1 text-sm"
         >
           <For

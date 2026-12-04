@@ -1014,7 +1014,16 @@ export function SharedProject(props: { token: string }) {
                   class="min-h-8 rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 disabled:opacity-50 max-sm:min-h-10"
                   disabled={followable.isFetching}
                   title="Check linked maps again"
-                  {...press(() => void followable.refetch())}
+                  {...press(async (e) => {
+                    const retry = e.currentTarget;
+                    await followable.refetch();
+                    // Retry is disabled while it checks, which drops focus,
+                    // and a good check removes it: focus goes back to Retry
+                    // if it is still there, or else to the map.
+                    if (document.activeElement !== document.body) return;
+                    if (retry.isConnected) retry.focus();
+                    else canvas.focus({ preventScroll: true });
+                  })}
                 >
                   Retry<span class="sm:sr-only"> links</span>
                 </button>

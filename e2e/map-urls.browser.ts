@@ -424,6 +424,21 @@ test("choosing the open map in Open map only closes the menu", async () => {
   expect(await historyIndex()).toBe(start);
 });
 
+test("Left Arrow from a map in Open map goes back up to Open map", async () => {
+  const { home } = await twoMaps();
+  await projectMenu("Open map");
+  await page
+    .getByRole("menuitem", { name: new RegExp(` · ${home.slice(0, 8)}$`) })
+    .focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.locator("#saved-projects").waitFor({ state: "hidden" });
+  const toggle = page.getByRole("menuitem", { name: "Open map" }).first();
+  expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
+    true,
+  );
+});
+
 test("the trail to a map deleted in another tab says so, and stays put", async () => {
   const { recipes, home, idea } = await twoMaps();
   await node(idea).click();
@@ -1001,6 +1016,26 @@ test("a shared map stays readable while its linked maps can't be looked up", asy
     .getByRole("button", { name: "Retry" })
     .waitFor({ timeout: 20_000 });
   expect(await idea("Cooking").isVisible()).toBe(true);
+});
+
+test("a Retry that works hands the keys back to the shared map", async () => {
+  await sharedMaps();
+  let failing = true;
+  await page.route(/\/api\/getSharedMaps\.php$/, (route) =>
+    failing ? route.fulfill({ status: 503, json: {} }) : route.fallback(),
+  );
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  const retry = page.getByRole("button", { name: "Retry" });
+  await retry.waitFor({ timeout: 20_000 });
+  failing = false;
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await retry.waitFor({ state: "hidden" });
+  await page.waitForSelector('[data-map-link="ready"]');
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("map-canvas"),
+  );
 });
 
 test("keys reach a shared map at once after Ctrl+Enter and after Back", async () => {

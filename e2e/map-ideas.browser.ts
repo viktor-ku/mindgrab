@@ -796,6 +796,36 @@ test("Ctrl+Enter at once after making a new map for a linked idea opens the new 
   expect(await linkOf(idea)).toBe(made);
 });
 
+test("Ctrl+Enter at once after making the first map for an idea opens it, linked", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await filter().fill("Brand new syllabus");
+  await option(/^New map “Brand new syllabus”/).waitFor();
+  // The idea links nothing yet: Ctrl+Enter waits for the map being made.
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForFunction(
+    (ids) => !ids.includes(window.harness.projectId()),
+    [home, recipes],
+  );
+  const made = await call("projectId");
+  await openMap(home);
+  expect(await linkOf(idea)).toBe(made);
+});
+
+test("a map idea named as its map still says it is a map", async () => {
+  const { home, idea } = await twoMaps();
+  await newMap("Cooking");
+  await openMap(home);
+  await link(idea, "Cooking");
+  const button = node(idea).locator("button[aria-pressed]");
+  // No subtitle shows, so only a screen reader hears the cue.
+  expect(await node(idea).locator(".map-idea-subtitle").count()).toBe(0);
+  expect(await button.textContent()).toBe("Cooking (map)");
+});
+
 test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => {
   const { recipes, idea } = await twoMaps();
   await node(idea).click();
