@@ -1357,6 +1357,13 @@ test("Ctrl+Enter on a shared map's idea opens that idea's map, not the selected 
   await page.goto(sharedUrl("home-link"));
   await idea("Cooking").waitFor();
   await page.waitForSelector('[data-map-link="ready"]');
+  // A card with no map to open changes nothing: the selection stays.
+  await idea("Cooking").click();
+  await idea("Secret").locator("button").first().focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForTimeout(200);
+  expect(await idea("Cooking").getAttribute("data-selected")).toBe("true");
+  expect(await page.evaluate(() => location.hash)).toBe("#/s/home-link");
   // Another idea selected, and Cooking reached by keys, unselected.
   await idea("Secret").click();
   await idea("Cooking").locator("button").first().focus();
@@ -1427,6 +1434,12 @@ test("keys reach a shared map at once after Ctrl+Enter and after Back", async ()
       document.activeElement?.classList.contains("map-canvas"),
     );
   expect(await canvasFocused()).toBe(true);
+  // The keys landing there say which map they reached.
+  expect(
+    await page.evaluate(() =>
+      document.activeElement?.getAttribute("aria-label"),
+    ),
+  ).toBe("Shared mind map: Recipes");
   await page.goBack();
   await sharedAt("home-link");
   await page.waitForSelector('[data-node-id][data-selected="true"]');
@@ -1644,6 +1657,105 @@ test("Back past a map deleted in another tab, to an earlier visit of the open ma
   await page.waitForTimeout(300);
   expect(await page.getByText(/Recipes.*Opened “Start”/).count()).toBe(0);
   await addressShows(start.id);
+});
+
+test("Back after the trail found its map deleted, to an earlier visit of the open map, takes up that visit's trail", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const linkTo = async (id: string, name: string) => {
+    await node(id).click();
+    await page.keyboard.press("Alt+l");
+    await picker().waitFor();
+    await page
+      .getByRole("combobox", { name: "Filter maps by name" })
+      .fill(name);
+    await picker()
+      .getByRole("option", { name: new RegExp(`^${name}`) })
+      .click();
+    await page.waitForSelector(`[data-node-id="${id}"][data-map-link="ready"]`);
+  };
+  await openMap(recipes);
+  const again = await addChild(await rootId(), "Home again");
+  await linkTo(again, "Home");
+  const start = await newMap("Start");
+  const toHome = await addChild(await rootId(), "To home");
+  await linkTo(toHome, "Home");
+  // Start → Home → Recipes → Home.
+  await node(toHome).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(home);
+  await ready();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await node(again).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(home);
+  await ready();
+
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${recipes}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction(
+    (map) => window.harness.projectId() === map,
+    recipes,
+  );
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction(
+    (map) => window.harness.projectId() !== map,
+    recipes,
+  );
+  await other.close();
+  await page.waitForTimeout(500);
+
+  // The trail finds Recipes deleted first; Back then goes past its entry.
+  await trail().getByRole("button").click();
+  await notice(
+    "“Recipes” was deleted, so there is no way back to it",
+  ).waitFor();
+  await page.goBack();
+  await notice(/^“Recipes” was deleted$/).waitFor();
+  await page.waitForTimeout(500);
+  expect(await call("projectId")).toBe(home);
+  await trail().waitFor();
+  expect(await trail().textContent()).toContain("Start");
+  await selectedIs(idea);
+  await page.waitForTimeout(1600);
+  await trail().getByRole("button").click();
+  await opened(start.id);
+});
+
+test("a phone's trail shows the whole name of the map it goes back to, beside a shorter current one", async () => {
+  const { recipes, home } = await twoMaps();
+  await openMap(recipes);
+  const again = await addChild(await rootId(), "Home again");
+  await node(again).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await page
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Home");
+  await picker().getByRole("option", { name: /^Home/ }).click();
+  await page.waitForSelector(
+    `[data-node-id="${again}"][data-map-link="ready"]`,
+  );
+  await page.setViewportSize({ width: 412, height: 860 });
+  await node(again).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(home);
+  await trail().waitFor();
+  const name = trail().getByRole("button").locator("span");
+  expect(await name.textContent()).toBe("Recipes");
+  expect(await name.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  await page.setViewportSize({ width: 1200, height: 800 });
 });
 
 test("a map on the trail chosen from Open map has no trail that disagrees with Back", async () => {

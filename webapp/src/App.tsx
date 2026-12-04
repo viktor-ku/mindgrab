@@ -1389,16 +1389,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // an Enter meant for what was there makes no idea in what replaced it.
   let takenAt = Number.NEGATIVE_INFINITY;
   let takingMap = false;
-  // Until when a blank map giving way to the account's newest follows
-  // another tab's account change: that switch takes the map from under the
-  // keys, whichever switch makes it, even one started before.
-  let switchTakesUntil = Number.NEGATIVE_INFINITY;
+  // A blank map giving way to the account's newest follows another tab's
+  // account change: that switch takes the map from under the keys, whichever
+  // switch makes it, even one started before, and however long the
+  // account's maps take to read. A change made here, or the switch, ends it.
+  let switchTakes = false;
   async function performAccountChanged(state: SessionState) {
     // Another tab's change reaches here twice, the second time as this
     // tab's own check: only a change of account made here ends the window.
-    if (state.elsewhere) switchTakesUntil = performance.now() + 15_000;
-    else if (state.user?.id !== activeUserId)
-      switchTakesUntil = Number.NEGATIVE_INFINITY;
+    if (state.elsewhere) switchTakes = true;
+    else if (state.user?.id !== activeUserId) switchTakes = false;
     if (disposed) return;
     setAccount(state);
     const nextUserId = state.user?.id;
@@ -1622,9 +1622,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // between two keystrokes rather than never: a refusal while the user is
   // typing is retried at the next pause, as the swap does.
   async function performSwitch(ids: string[]) {
-    // Asked for within the window, the swap takes the map from under the
-    // keys however long a dialog holds it back.
-    const taking = performance.now() < switchTakesUntil;
+    // Asked for after another tab's change, the swap takes the map from
+    // under the keys however long a dialog holds it back.
+    const taking = switchTakes;
     const owner = repository;
     const source = anonymousRepo();
     const seed = activeHandle;
@@ -1644,10 +1644,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       }
       // activate closes the handle itself when it refuses.
-      takingMap = taking || performance.now() < switchTakesUntil;
+      takingMap = taking || switchTakes;
       try {
         if (await activate(handle, owner, { unless: pristineUnless })) {
-          switchTakesUntil = Number.NEGATIVE_INFINITY;
+          switchTakes = false;
           return;
         }
       } finally {
@@ -4063,22 +4063,41 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const trail = mapTrail();
     const last = trail.at(-1);
     const keys = entryTrail();
+    const skipped = skippedStep;
+    skippedStep = undefined;
     if (
       !disposed &&
       untrack(addressedMap) === map &&
       doc().id === map &&
-      leavingDeleted !== map &&
-      last?.from === map &&
-      keys.length === trail.length - 1 &&
-      keys.every((key, index) => trail[index].key === key)
+      leavingDeleted !== map
     ) {
-      finishWriting();
-      setPeek(undefined);
-      setMapTrail(trail.slice(0, -1));
-      returnAlong(last);
-      // Its notice was said on the way: no open is left to say it.
-      passedDeleted = undefined;
-      return;
+      // The step back is the open trail's last, or the one into the entry
+      // just skipped (once the trail button found its map deleted).
+      const back =
+        last?.from === map &&
+        keys.length === trail.length - 1 &&
+        keys.every((key, index) => trail[index].key === key)
+          ? last
+          : skipped?.from === map
+            ? skipped
+            : undefined;
+      const steps = keys.flatMap((key) => trailSteps.get(key) ?? []);
+      if (
+        back &&
+        steps.length === keys.length &&
+        steps.every(
+          (step, index) => !index || step.from === steps[index - 1].to,
+        ) &&
+        (steps.at(-1)?.to ?? map) === map
+      ) {
+        finishWriting();
+        setPeek(undefined);
+        setMapTrail(steps);
+        returnAlong(back);
+        // Its notice was said on the way: no open is left to say it.
+        passedDeleted = undefined;
+        return;
+      }
     }
     if (!wanted()) return;
     finishWriting();
@@ -4099,7 +4118,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       await backAlongTrail("none");
     else {
       // Forward along a step this tab took: it is taken again from here.
-      const ahead = trailSteps.get(keys.at(-1) ?? "");
+      // (Back onto the entry it led to, once the trail button found its map
+      // deleted and cleared the trail, is no step taken again.)
+      const ahead = forward ? trailSteps.get(keys.at(-1) ?? "") : undefined;
       const step =
         ahead?.to === map &&
         ahead.from === doc().id &&
@@ -4109,7 +4130,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       const owner = step?.owner ?? (await ownerOf(map));
       if (!wanted()) return;
       if (!owner) {
-        showNotice({ message: MAP_NOT_HERE });
+        // A map the trail led to says it was deleted, as Back past it along
+        // the trail does.
+        const into = trailSteps.get(keys.at(-1) ?? "");
+        const deleted =
+          into?.to === map &&
+          (await into.owner.isDeleted(map).catch(() => false));
+        if (!wanted()) return;
+        showNotice({
+          message: deleted
+            ? `“${truncate(into.toName, 40)}” was deleted`
+            : MAP_NOT_HERE,
+        });
+        if (into?.to === map && !forward) skippedStep = into;
         return leaveDeadEntry();
       }
       if (step) setMapTrail((trail) => [...trail, step]);
@@ -4158,6 +4191,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   let shownIndex: number | undefined;
   // The open map, deleted elsewhere, while Back walks away from it.
   let leavingDeleted: string | undefined;
+  // The step into an entry Back went on past, its map gone, for the entry
+  // before it to step back along when it names the open map.
+  let skippedStep: MapTrailStep | undefined;
   createEffect(() => {
     if (addressedMap() === doc().id && doc().id !== leavingDeleted)
       shownIndex = historyIndex();
@@ -8036,8 +8072,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 type="button"
                 class="map-control flex h-9 min-w-0 items-center gap-1.5 max-sm:h-10"
                 // Beside a long current name, it keeps its own (up to about
-                // half the width) rather than shrinking to its arrow.
-                classList={{ "shrink-0 max-w-[55%]": isPhone() }}
+                // half the screen) rather than shrinking to its arrow. Half
+                // of the trail itself, which is only as wide as its names,
+                // would cut a name longer than the current one.
+                classList={{ "shrink-0 max-w-[55vw]": isPhone() }}
                 title={`Back to “${trailName(step())}”, where this map was opened from`}
                 disabled={openMutation.isPending}
                 {...press(trailBack)}

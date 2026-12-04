@@ -787,7 +787,7 @@ export function SharedProject(props: { token: string }) {
     const active = document.activeElement;
     // The map it replaces may still be on the page, keys and all, and this
     // one not yet: it takes them once it is there.
-    const other = active?.closest('[aria-label="Shared mind map"]');
+    const other = active?.closest("[data-shared-canvas]");
     if (active && active !== document.body && !(other && other !== canvas))
       return;
     const take = () => {
@@ -878,7 +878,10 @@ export function SharedProject(props: { token: string }) {
     <section
       ref={canvas}
       tabIndex={-1}
-      aria-label="Shared mind map"
+      data-shared-canvas
+      // Named for its map, so the keys landing on it after an open, Back or
+      // the trail say which map they reached.
+      aria-label={`Shared mind map: ${name()}`}
       onPointerDown={startPointer}
       onPointerMove={movePointer}
       onPointerUp={stopPointer}
@@ -906,17 +909,21 @@ export function SharedProject(props: { token: string }) {
         }
         // Opens the idea's map, as in the editor, when viewers may: the
         // card that has the keys, which it selects, or else the selected
-        // idea (from the Outline).
+        // idea (from the Outline). A card with no map to open changes
+        // nothing.
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           const card =
             e.target instanceof Element
               ? e.target.closest<HTMLElement>("[data-node-id]")
               : null;
           const id = card?.dataset.nodeId;
-          if (id && id !== selectedId()) select(id);
-          const map = selectedMap();
+          const linked = id ? view()?.map(id) : undefined;
+          const map = id
+            ? linked && followableMaps().get(linked)
+            : selectedMap();
           if (!map) return;
           e.preventDefault();
+          if (id && id !== selectedId()) select(id);
           openShared(map);
         }
       }}

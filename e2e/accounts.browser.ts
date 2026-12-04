@@ -1708,6 +1708,33 @@ test("a Share dialog open as another tab signs in closes, and keys pressed long 
   expect(await shownTexts()).toEqual(before);
 });
 
+test("keys pressed as the account's map arrives, long after another tab's sign-in, make nothing", async () => {
+  const latest = await cloudAccountWithTwoMaps();
+  await freshBrowser();
+  await page.locator("[data-node-id]").first().click();
+  const other = await context.newPage();
+  await other.goto(appUrl);
+  await ready(other);
+  // The account's maps take longer to read than any fixed guard would wait.
+  const held = deferred();
+  backend.heldReads.set(latest, held);
+  backend.nextUser = A;
+  await other.getByRole("button", { name: /Sign in/ }).click();
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await page.waitForTimeout(16_000);
+  held.resolve();
+  await page.waitForFunction(
+    (id) => window.accountHarness.id() === id,
+    latest,
+    { polling: "raf", timeout: 15_000 },
+  );
+  const arrived = await shownTexts();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("qq");
+  await page.waitForTimeout(300);
+  expect(await shownTexts()).toEqual(arrived);
+}, 60_000);
+
 test("anonymous projects with cloud saving off migrate locally without ever being uploaded", async () => {
   const id = await call("id");
   await call("setSaving", { local: true, cloud: false });
