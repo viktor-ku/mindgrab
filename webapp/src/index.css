@@ -342,6 +342,17 @@
 .primary-button:active:not(:disabled) {
   background: var(--ink-pressed);
 }
+/* An action that can't be taken back, such as deleting a map. */
+.primary-button.destructive {
+  background: var(--bad);
+  color: light-dark(#ffffff, #16181d);
+}
+.primary-button.destructive:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 88%, var(--ink));
+}
+.primary-button.destructive:active:not(:disabled) {
+  background: color-mix(in srgb, var(--bad) 76%, var(--ink));
+}
 .primary-button:disabled {
   opacity: 0.6;
   cursor: default;
@@ -598,6 +609,13 @@ kbd {
   background: none;
   color: var(--ink-4);
   font-weight: 400;
+}
+/* Shortcut keys are noise on a touch-only device, which has no keyboard to
+   press them with. */
+@media (hover: none) and (pointer: coarse) {
+  .menu-item kbd {
+    display: none;
+  }
 }
 
 /* Notices answer an action, so they slide in from the toolbar they sit above. */
@@ -2516,4 +2534,489 @@ kbd {
 }
 .image-preview[data-transparent] img {
   box-shadow: none;
+}
+
+/* Map ideas: an idea that stands for another map. Its text comes first, the
+   linked map's name under it, and the map's shape on the right. */
+.map-idea .map-node-card {
+  gap: 0.85rem;
+  padding-right: 0.4rem;
+}
+.map-idea.map-node-root .map-node-card {
+  padding-right: 0.5rem;
+}
+.map-idea-label {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.map-idea-label [data-idea-text] {
+  font-weight: 500;
+}
+.map-node-root .map-idea-label [data-idea-text] {
+  font-weight: 600;
+}
+.map-idea-subtitle {
+  /* A long map name takes two lines at most. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-size: 0.72rem;
+  font-weight: 400;
+  opacity: 0.66;
+  letter-spacing: 0;
+}
+.map-node-root .map-idea-subtitle {
+  font-size: 0.75rem;
+}
+.map-idea-thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 3rem;
+  height: 2.2rem;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.map-node-root .map-idea-thumb {
+  width: 3.4rem;
+  height: 2.5rem;
+}
+.map-idea-thumb .map-thumb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.map-idea-thumb-veiled {
+  opacity: 0.3;
+}
+.map-idea-lock {
+  position: relative;
+  width: 1rem;
+  height: 1rem;
+}
+.map-idea-thumb[data-kind="loading"] {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+/* A map that was deleted or can't be reached: a dashed sticker, lying flat. */
+.map-idea[data-map-link="missing"] .map-node-card {
+  border: 1.5px dashed light-dark(#cbd0d8, #4a505c) !important;
+  box-shadow: none;
+}
+.map-idea[data-map-link="missing"] .map-node-card::before,
+.map-idea[data-map-link="missing"] .map-node-card::after {
+  content: none;
+}
+.map-idea[data-map-link="missing"] .map-idea-subtitle {
+  color: light-dark(#c10007, #ff8a8f);
+  opacity: 1;
+}
+.map-idea-thumb[data-kind="missing"] {
+  color: light-dark(#c10007, #ff8a8f);
+  background: light-dark(#fff1f2, rgb(255 100 110 / 0.1));
+}
+
+/* Link map picker */
+/* Held near the top, so the filter stays put while the list under it
+   shrinks and grows with what is typed. */
+.dialog-center:has(.link-map-picker) {
+  margin-top: min(12vh, 6rem);
+}
+/* How the map joins the idea as two raised choices, a
+   filter, and the maps, each named first with its shape on the right. */
+.link-map-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem 1rem;
+}
+.link-map-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.625rem;
+  background: var(--well);
+}
+.link-map-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.65rem;
+  color: var(--ink-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 80ms ease;
+}
+.link-map-mode:active:not([aria-pressed="true"]) {
+  background: var(--pressed);
+}
+.link-map-mode[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: var(--shadow-raised);
+}
+.link-map-mode:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.link-map-mode-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+.link-map-mode[aria-pressed="true"] .link-map-mode-label {
+  font-weight: 600;
+}
+.link-map-mode-detail {
+  color: var(--ink-3);
+  font-size: 0.71875rem;
+}
+.link-map-filter {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.375rem;
+  border-radius: var(--radius-control);
+  padding: 0 0.75rem;
+  background: var(--soft);
+  color: var(--ink-3);
+  cursor: text;
+}
+.link-map-filter:focus-within {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.link-map-filter input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.875rem;
+  outline: none;
+}
+.link-map-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(20rem, calc(100dvh - 18rem));
+  min-height: 2.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.link-map-row {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.4rem 0.35rem 0.65rem;
+  color: var(--ink);
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.link-map-row[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+.link-map-row:active {
+  background: var(--accent-soft-hover);
+}
+/* The open map, named by the filter but not one to choose. */
+.link-map-row[aria-disabled="true"] {
+  background: none;
+  color: var(--ink-3);
+  cursor: default;
+}
+.link-map-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+.link-map-name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-map-row[aria-selected="true"] .link-map-name {
+  color: var(--accent-deep);
+}
+.link-map-detail {
+  color: var(--ink-3);
+  font-size: 0.75rem;
+}
+.link-map-current {
+  margin-left: 0.4rem;
+  border-radius: 0.3rem;
+  padding: 0 0.3rem;
+  background: var(--soft);
+  color: var(--ink-2);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  vertical-align: 0.0625rem;
+}
+.link-map-thumb {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2.25rem;
+  height: 1.625rem;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: var(--ink-2);
+}
+.link-map-thumb .map-thumb {
+  width: 100%;
+  height: 100%;
+}
+.link-map-row[aria-selected="true"] .link-map-thumb {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-deep);
+}
+.link-map-thumb.link-map-new {
+  background: none;
+  color: var(--accent-deep);
+}
+.link-map-divider {
+  flex-shrink: 0;
+  height: 1px;
+  margin: 0.2rem 0.4rem;
+  background: var(--line);
+}
+.link-map-note {
+  padding: 0.7rem 0.65rem;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+}
+.link-map-show-all {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  border-radius: 0.25rem;
+}
+.link-map-show-all:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.link-map-footer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+.link-map-footer > button {
+  height: 2.25rem;
+  padding-block: 0;
+}
+
+/* The toolbar's Peek is a toggle, on while its peek is open. */
+.tool-button[aria-pressed="true"],
+.tool-button[aria-pressed="true"]:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+
+/* Map peek */
+/* A look into a linked map, floating beside the map idea that links to it.
+   Placed by `placePeek` (map-peek-place.ts); on phones a sheet along the
+   bottom. */
+.map-peek {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-island);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-dialog);
+  outline: none;
+  cursor: default;
+  animation: map-peek-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.map-peek[data-place="sheet"] {
+  right: 0.5rem;
+  bottom: 0.5rem;
+  left: 0.5rem;
+  height: min(26rem, 65dvh);
+  animation-name: map-peek-sheet-in;
+}
+@keyframes map-peek-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@keyframes map-peek-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(1rem);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-peek {
+    animation: none;
+  }
+}
+.map-peek-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  height: 3rem;
+  padding: 0 0.5rem 0 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.map-peek-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A phone's narrow sheet gives a long name two lines. */
+@media (max-width: 30rem) {
+  .map-peek-header {
+    height: auto;
+    min-height: 3rem;
+    padding-block: 0.35rem;
+  }
+  .map-peek-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* The eye alone says it; the name gets the room. */
+  .map-peek-mode-label {
+    display: none;
+  }
+}
+.map-peek-mode {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+}
+.map-peek-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.25rem;
+  margin-left: auto;
+}
+/* Open and close: one height, one shape. */
+.map-peek-open,
+.map-peek-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2rem;
+  border-radius: var(--radius-control);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 80ms ease;
+}
+.map-peek-open {
+  gap: 0.375rem;
+  padding: 0 0.625rem;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+}
+.map-peek-open:hover {
+  background: var(--accent-soft-hover);
+}
+.map-peek-open:active {
+  background: var(--selection);
+}
+.map-peek-close {
+  width: 2rem;
+  background: var(--soft);
+  color: var(--ink-2);
+}
+/* Full touch targets, as elsewhere on a phone. */
+@media (pointer: coarse) {
+  .map-peek-open,
+  .map-peek-close {
+    height: 2.5rem;
+  }
+  .map-peek-close {
+    width: 2.5rem;
+  }
+}
+.map-peek-close:hover {
+  background: var(--pressed);
+  color: var(--ink);
+}
+.map-peek-close:active {
+  background: var(--line-strong);
+}
+.map-peek-open:focus-visible,
+.map-peek-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.map-peek-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--subtle);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--line-strong) 75%, transparent) 1px,
+    transparent 1.2px
+  );
+  background-size: 16px 16px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.map-peek-body[data-panning] {
+  cursor: grabbing;
+}
+/* Quiet while the map loads: a faint card where its central idea will be. */
+.map-peek-loading {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7rem;
+  height: 2.5rem;
+  border-radius: 0.75rem;
+  background: var(--soft);
+  translate: -50% -50%;
+  animation: map-peek-loading 1.2s ease-in-out infinite alternate;
+}
+@keyframes map-peek-loading {
+  from {
+    opacity: 0.4;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .map-peek-loading {
+    animation: none;
+  }
+}
+.map-peek-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
 }

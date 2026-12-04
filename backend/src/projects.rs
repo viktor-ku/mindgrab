@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, watch};
 use uuid::Uuid;
 
 #[derive(FromRow)]
@@ -36,6 +36,15 @@ struct Stored {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectId {
     project_id: Uuid,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Delete {
+    project_id: Uuid,
+    // The map only leaves the cloud: its cloud saving was turned off, and
+    // turning it on again brings it back. Otherwise the map was deleted, and
+    // its ID never takes a map again. Older apps omit it.
+    kept_out: Option<bool>,
 }
 /// What a merge or command left stored.
 struct Merged {
@@ -68,7 +77,17 @@ fn text<'de, D: serde::Deserializer<'de>>(
 struct Create {
     project_id: Uuid,
     schema_version: i32,
+    // Only an ID the account has not used for a map it deleted. A deleted
+    // map's other devices may still hold its history and would merge it into
+    // a new map under its ID, such as one restored from a backup; turning a
+    // map's cloud saving back on brings back the same map, so it omits this.
+    // Without it, a map deleted outright stays deleted all the same.
+    fresh: Option<bool>,
+    // When the map was made, in milliseconds since 1970, if before now.
+    created_at: Option<i64>,
 }
+// A listed map: its ID, name, last change, revision and when it was made.
+type ListedRow = (Uuid, Option<String>, String, i64, Option<String>);
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Page {
@@ -89,7 +108,26 @@ fn parse<T: serde::de::DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> R
     serde_json::from_slice(body).map_err(|_| ApiError::invalid())
 }
 async fn stored(app: &Backend, user: &User, id: Uuid) -> Result<Stored> {
-    sqlx::query_as("SELECT snapshot,revision FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await?.ok_or_else(ApiError::missing)
+    match sqlx::query_as("SELECT snapshot,revision FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await? {
+        Some(project) => Ok(project),
+        None => Err(absent(app, user, id).await),
+    }
+}
+/// Why the account has no map by this ID: it deleted the map, or never had
+/// it. Another account's map is one it never had.
+async fn absent(app: &Backend, user: &User, id: Uuid) -> ApiError {
+    let deleted: std::result::Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT deleted FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(&app.pool)
+    .await;
+    match deleted {
+        Ok(Some(true)) => ApiError::deleted(),
+        Ok(_) => ApiError::missing(),
+        Err(error) => error.into(),
+    }
 }
 /// The project's committed revision, without reading its snapshot: sockets
 /// look it up on every change and every 20 seconds.
@@ -258,7 +296,7 @@ pub async fn rpc(
     declared_within(method, &headers)?;
     match method {
         "getHealth" => return Ok(health(axum::extract::State(app)).await),
-        "startLogin" => return app.auth.start(&headers).await,
+        "startLogin" => return app.auth.start(&headers, query.as_deref()).await,
         "logout" => return app.auth.logout(&headers).await,
         "getMe" => return Ok(Json(app.auth.identify(&headers).await?).into_response()),
         // Anyone holding a share token may read; no session is involved.
@@ -266,10 +304,14 @@ pub async fn rpc(
             let body = read(method, body).await?;
             return shared(&app, &headers, &body).await;
         }
+        "getSharedMaps" => {
+            let body = read(method, body).await?;
+            return shared_maps(&app, &headers, &body).await;
+        }
         "createProject" | "deleteProject" | "mergeProject" | "commandProject" | "setShareLink"
         | "setPreferences" => app.config.same_origin(&headers)?,
         "listProjects" | "getProjectSnapshot" | "getProjectState" | "getShareLink"
-        | "listPreferences" => {}
+        | "listShareLinks" | "listPreferences" => {}
         _ => unreachable!(),
     }
     let user = app.auth.identify(&headers).await?;
@@ -286,8 +328,8 @@ pub async fn rpc(
             let quota = app.config.quota;
             let mut tx = app.pool.begin().await?;
             let usage = usage(&mut tx, user.id, None).await?;
-            let existing: Option<(i64, bool, Option<String>)> = sqlx::query_as(
-                "SELECT owner_id,deleted,name FROM mindgrab_loro.projects WHERE id=$1 FOR UPDATE",
+            let existing: Option<(i64, bool, Option<String>, Option<bool>)> = sqlx::query_as(
+                "SELECT owner_id,deleted,name,kept_out FROM mindgrab_loro.projects WHERE id=$1 FOR UPDATE",
             )
             .bind(args.project_id)
             .fetch_optional(&mut *tx)
@@ -296,9 +338,17 @@ pub async fn rpc(
                 Some((owner, ..)) if owner != user.id => {
                     return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                 }
-                Some((_, false, name)) => name,
+                Some((_, false, name, _)) => name,
+                // A map deleted outright: a device that still has a map under
+                // its ID, such as one that never reached the cloud, keeps it
+                // under a new ID rather than bring the deleted map back.
+                Some((_, true, _, kept_out))
+                    if args.fresh == Some(true) || kept_out == Some(false) =>
+                {
+                    return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
+                }
                 // Its ID is the account's already, so only the map counts.
-                Some((_, true, name)) => {
+                Some((_, true, name, _)) => {
                     if usage.projects >= quota.projects {
                         return Err(ApiError::quota_exceeded());
                     }
@@ -318,7 +368,7 @@ pub async fn rpc(
                     }
                     // The account is locked, so a row that appeared meanwhile
                     // was added by another account.
-                    let added = sqlx::query("INSERT INTO mindgrab_loro.projects(id,owner_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(args.project_id).bind(user.id).execute(&mut *tx).await?.rows_affected();
+                    let added = sqlx::query("INSERT INTO mindgrab_loro.projects(id,owner_id,created_at) VALUES($1,$2,LEAST(COALESCE(to_timestamp($3::double precision/1000),now()),now())) ON CONFLICT DO NOTHING").bind(args.project_id).bind(user.id).bind(args.created_at.filter(|ms| (0..=4_102_444_800_000).contains(ms))).execute(&mut *tx).await?.rows_affected();
                     if added == 0 {
                         return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                     }
@@ -329,10 +379,15 @@ pub async fn rpc(
             Ok(Json(record(args.project_id, name)).into_response())
         }
         "deleteProject" => {
-            let args: ProjectId = parse(&headers, &body)?;
+            let args: Delete = parse(&headers, &body)?;
             let mut tx = app.pool.begin().await?;
             // Deleting the cloud copy also revokes its share link.
-            sqlx::query("UPDATE mindgrab_loro.projects SET snapshot=NULL,name=NULL,share_token=NULL,shared_snapshot=NULL,shared_revision=NULL,deleted=true,revision=revision+1,updated_at=now() WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(args.project_id).bind(user.id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE mindgrab_loro.projects SET snapshot=NULL,name=NULL,share_token=NULL,shared_snapshot=NULL,shared_revision=NULL,deleted=true,kept_out=$3,revision=revision+1,updated_at=now() WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(args.project_id).bind(user.id).bind(args.kept_out).execute(&mut *tx).await?;
+            // A map deleted while its cloud copy was already gone, kept out
+            // of the cloud, is deleted for good all the same.
+            if args.kept_out == Some(false) {
+                sqlx::query("UPDATE mindgrab_loro.projects SET kept_out=false WHERE id=$1 AND owner_id=$2 AND deleted").bind(args.project_id).bind(user.id).execute(&mut *tx).await?;
+            }
             notify(&mut tx, user.id, args.project_id).await?;
             tx.commit().await?;
             Ok(Json(json!({"deleted":true})).into_response())
@@ -345,20 +400,22 @@ pub async fn rpc(
             if !(1..=100).contains(&limit) || (recent && args.cursor.is_some()) {
                 return Err(ApiError::invalid());
             }
-            let rows: Vec<(Uuid,Option<String>,String,i64)> = sqlx::query_as("SELECT id,name,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),revision FROM mindgrab_loro.projects WHERE owner_id=$1 AND NOT deleted AND snapshot IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY CASE WHEN $4 THEN updated_at END DESC, id LIMIT $3").bind(user.id).bind(args.cursor).bind(limit+1).bind(recent).fetch_all(&app.pool).await?;
+            let rows: Vec<ListedRow> = sqlx::query_as("SELECT id,name,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),revision,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') FROM mindgrab_loro.projects WHERE owner_id=$1 AND NOT deleted AND snapshot IS NOT NULL AND ($2::uuid IS NULL OR id>$2) ORDER BY CASE WHEN $4 THEN updated_at END DESC, id LIMIT $3").bind(user.id).bind(args.cursor).bind(limit+1).bind(recent).fetch_all(&app.pool).await?;
             let cursor = if rows.len() > limit as usize && !recent {
                 rows.get(limit as usize - 1).map(|row| row.0)
             } else {
                 None
             };
-            Ok(Json(json!({"projects":rows.into_iter().take(limit as usize).map(|(id,name,updated_at,revision)|{let mut project=record(id,name);project["updatedAt"]=json!(updated_at);project["revision"]=json!(revision.to_string());project}).collect::<Vec<_>>(),"nextCursor":cursor})).into_response())
+            Ok(Json(json!({"projects":rows.into_iter().take(limit as usize).map(|(id,name,updated_at,revision,created_at)|{let mut project=record(id,name);project["updatedAt"]=json!(updated_at);project["revision"]=json!(revision.to_string());if let Some(created_at)=created_at{project["createdAt"]=json!(created_at);}project}).collect::<Vec<_>>(),"nextCursor":cursor})).into_response())
         }
         "getProjectSnapshot" => {
             let args: Changes = parse(&headers, &body)?;
             let id = args.project_id;
             // Most reads find nothing new: those are answered without reading
             // the snapshot or taking a turn.
-            let (revision, initialized): (i64, bool) = sqlx::query_as("SELECT revision,snapshot IS NOT NULL FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await?.ok_or_else(ApiError::missing)?;
+            let Some((revision, initialized)): Option<(i64, bool)> = sqlx::query_as("SELECT revision,snapshot IS NOT NULL FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(id).bind(user.id).fetch_optional(&app.pool).await? else {
+                return Err(absent(&app, &user, id).await);
+            };
             if args.revision == Some(revision.to_string()) {
                 return Ok(Json(changes(id, "loro-update", &[], None, revision)).into_response());
             }
@@ -404,6 +461,22 @@ pub async fn rpc(
             let args: ProjectId = parse(&headers, &body)?;
             let token: Option<String> = sqlx::query_scalar("SELECT share_token FROM mindgrab_loro.projects WHERE id=$1 AND owner_id=$2 AND NOT deleted").bind(args.project_id).bind(user.id).fetch_optional(&app.pool).await?.ok_or_else(ApiError::missing)?;
             Ok(Json(json!({"projectId":args.project_id,"token":token})).into_response())
+        }
+        "listShareLinks" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Args {
+                project_ids: Vec<Uuid>,
+            }
+            let args: Args = parse(&headers, &body)?;
+            if args.project_ids.len() > MAX_LISTED_LINKS {
+                return Err(ApiError::invalid());
+            }
+            // The account's maps among those asked about, each with its link
+            // if it has one. A map missing from the answer is not in the
+            // cloud, or not this account's.
+            let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as("SELECT id,share_token FROM mindgrab_loro.projects WHERE id=ANY($1) AND owner_id=$2 AND NOT deleted ORDER BY id").bind(&args.project_ids).bind(user.id).fetch_all(&app.pool).await?;
+            Ok(Json(json!({"links":rows.into_iter().map(|(id,token)|json!({"projectId":id,"token":token})).collect::<Vec<_>>()})).into_response())
         }
         "setShareLink" => {
             #[derive(Deserialize)]
@@ -531,6 +604,11 @@ async fn merge(
                 mindgrab_state::Project::from_snapshot(&bytes)?
             };
             let before = project.version();
+            // A different map saved under the id, such as two devices'
+            // copies of one backup, would show every idea of both.
+            if prior.is_some() && !bytes.is_empty() && project.unrelated(&bytes) {
+                return Err(mindgrab_state::StateError::UnrelatedHistory.into());
+            }
             if !bytes.is_empty() {
                 project.merge(&bytes)?;
             }
@@ -798,6 +876,114 @@ async fn shared(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result
     value["linkStyle"] = json!(style);
     Ok(Json(value).into_response())
 }
+/// The shared map's revision, then one of its linked maps a viewer may follow:
+/// id, name and share link. A map with none has one row of `None`s.
+type LinkedRow = (i64, Option<Uuid>, Option<String>, Option<String>);
+/// The maps each shared revision links to, so viewers decode a revision once
+/// rather than on every request. Viewers arriving while it is read wait for
+/// that read instead of starting their own, whichever revisions overlap.
+pub(crate) type SharedLinks = Mutex<HashMap<(Uuid, i64), Arc<OnceCell<Arc<Vec<Uuid>>>>>>;
+/// Past this many shared revisions, the remembered links start over, except
+/// reads still in progress, which later viewers keep sharing. A read that
+/// failed and that nobody waits on any more is not in progress.
+const MAX_SHARED_LINKS: usize = 10_000;
+/// The one read of a revision's links, started or not yet.
+fn links_cell(links: &SharedLinks, id: Uuid, revision: i64) -> Arc<OnceCell<Arc<Vec<Uuid>>>> {
+    let mut remembered = links.lock().unwrap();
+    if let Some(cell) = remembered.get(&(id, revision)) {
+        return cell.clone();
+    }
+    if remembered.len() >= MAX_SHARED_LINKS {
+        // A read in progress holds a clone of its cell; the lock keeps new
+        // clones from being made meanwhile.
+        remembered.retain(|_, cell| !cell.initialized() && Arc::strong_count(cell) > 1);
+    }
+    remembered
+        .entry((id, revision))
+        .or_insert_with(|| Arc::new(OnceCell::new()))
+        .clone()
+}
+async fn linked_maps(
+    app: &Arc<Backend>,
+    id: Uuid,
+    owner: i64,
+    revision: i64,
+    view: Vec<u8>,
+) -> Result<Arc<Vec<Uuid>>> {
+    let app = app.clone();
+    read_links(links_cell(&app.shared_links, id, revision), async move {
+        let permit = app.compute.acquire(owner).await?;
+        let linked = compute::run(&permit, move || {
+            Ok(mindgrab_state::Project::from_snapshot(&view)?
+                .view()?
+                .linked_maps())
+        })
+        .await?;
+        Ok(Arc::new(
+            linked
+                .iter()
+                .filter_map(|id| Uuid::parse_str(id).ok())
+                .collect(),
+        ))
+    })
+    .await
+}
+/// A revision's links, read once however many viewers ask. The read runs in
+/// a task of its own, so a viewer who leaves mid-read does not cancel it: the
+/// next viewer waits for that read instead of starting another. A failed read
+/// leaves the cell empty, and the next viewer tries again.
+async fn read_links(
+    cell: Arc<OnceCell<Arc<Vec<Uuid>>>>,
+    read: impl Future<Output = Result<Arc<Vec<Uuid>>>> + Send + 'static,
+) -> Result<Arc<Vec<Uuid>>> {
+    if let Some(links) = cell.get() {
+        return Ok(links.clone());
+    }
+    tokio::spawn(async move { cell.get_or_try_init(|| read).await.cloned() })
+        .await
+        .map_err(|_| ApiError::unavailable())?
+}
+/// The most maps `listShareLinks` answers for at once.
+const MAX_LISTED_LINKS: usize = 100;
+/// The maps a shared map's ideas link to that its viewers may follow: the
+/// owner's maps that have a share link of their own, with that link. Any other
+/// linked map is left out, so a viewer cannot tell a private map from one that
+/// was deleted or belongs to someone else. The links come from the shared copy
+/// itself, never from the viewer, so this tells nothing about maps the shared
+/// map does not link to.
+///
+/// This is its own request, apart from `getSharedProject`: reading the links
+/// decodes the copy, which only a map with map ideas needs, and viewers ask
+/// again only when the set of linked maps changes, not on every revision.
+async fn shared_maps(app: &Arc<Backend>, headers: &HeaderMap, body: &Bytes) -> Result<Response> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Args {
+        token: String,
+    }
+    let args: Args = parse(headers, body)?;
+    for _ in 0..SHARE_ATTEMPTS {
+        let project = shared_view(app, &args.token).await?;
+        let view = project.view.ok_or_else(ApiError::unavailable)?;
+        let linked = linked_maps(app, project.id, project.owner_id, project.revision, view).await?;
+        // The links are read again, with the shared map's own link, in one
+        // statement: a link turned off while the copy was read gives nothing
+        // away, and a revision saved meanwhile is read again.
+        let rows: Vec<LinkedRow> = sqlx::query_as("SELECT s.revision,t.id,t.name,t.share_token FROM mindgrab_loro.projects s LEFT JOIN mindgrab_loro.projects t ON t.id=ANY($1) AND t.owner_id=s.owner_id AND t.share_token IS NOT NULL AND NOT t.deleted AND t.snapshot IS NOT NULL WHERE s.id=$2 AND s.share_token=$3 AND NOT s.deleted AND s.snapshot IS NOT NULL ORDER BY t.id").bind(linked.as_slice()).bind(project.id).bind(&args.token).fetch_all(&app.pool).await?;
+        let revision = rows.first().ok_or_else(ApiError::missing)?.0;
+        if revision != project.revision {
+            continue;
+        }
+        let maps: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(_, id, name, token)| {
+                Some(json!({"projectId":id?,"name":name,"token":token?}))
+            })
+            .collect();
+        return Ok(Json(json!({ "maps": maps })).into_response());
+    }
+    Err(ApiError::busy())
+}
 /// Read-only revision notifications for a shared project. The link itself is
 /// the credential, so the socket closes as soon as it is revoked.
 pub async fn shared_socket(
@@ -866,5 +1052,81 @@ async fn watch(
         {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_revisions_each_keep_their_one_read() {
+        let links = SharedLinks::default();
+        let map = Uuid::new_v4();
+        let first = links_cell(&links, map, 1);
+        let second = links_cell(&links, map, 2);
+        // A request for revision 2 in between does not replace revision 1's
+        // read, so a later request for 1 waits on the same one.
+        assert!(Arc::ptr_eq(&first, &links_cell(&links, map, 1)));
+        assert!(Arc::ptr_eq(&second, &links_cell(&links, map, 2)));
+        assert!(!Arc::ptr_eq(&first, &second));
+        // Another map's revision 1 is its own read.
+        assert!(!Arc::ptr_eq(&first, &links_cell(&links, Uuid::new_v4(), 1)));
+    }
+
+    #[tokio::test]
+    async fn a_viewer_leaving_mid_read_leaves_the_read_to_the_next() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let links = SharedLinks::default();
+        let (id, revision) = (Uuid::new_v4(), 3);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let first = {
+            let (reads, started) = (reads.clone(), started.clone());
+            let cell = links_cell(&links, id, revision);
+            tokio::spawn(read_links(cell, async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                started.notify_one();
+                released.await.ok();
+                Ok(Arc::new(vec![Uuid::nil()]))
+            }))
+        };
+        started.notified().await;
+        // The first viewer goes while its read is under way.
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let second = {
+            let reads = reads.clone();
+            tokio::spawn(read_links(links_cell(&links, id, revision), async move {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(Vec::new()))
+            }))
+        };
+        tokio::task::yield_now().await;
+        release.send(()).unwrap();
+        // The second viewer gets the first read's links, read once.
+        assert_eq!(*second.await.unwrap().unwrap(), vec![Uuid::nil()]);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_full_cache_keeps_reads_in_progress() {
+        let links = SharedLinks::default();
+        let reading = links_cell(&links, Uuid::new_v4(), 1);
+        let (id, revision) = *links.lock().unwrap().keys().next().unwrap();
+        // A read that failed leaves its cell empty, held by nobody.
+        drop(links_cell(&links, Uuid::new_v4(), 1));
+        for _ in 2..MAX_SHARED_LINKS {
+            links_cell(&links, Uuid::new_v4(), 1)
+                .set(Arc::new(Vec::new()))
+                .unwrap();
+        }
+        // The next new revision starts the links over: the finished and the
+        // failed reads go, the one in progress stays for the viewers who ask
+        // for it next.
+        links_cell(&links, Uuid::new_v4(), 1);
+        assert_eq!(links.lock().unwrap().len(), 2);
+        assert!(Arc::ptr_eq(&reading, &links_cell(&links, id, revision)));
     }
 }

@@ -8,9 +8,11 @@ import {
   openProjectDocument,
   projectName,
   readProject,
+  renameProject,
 } from "./project-document";
 import type { NewNode, DocumentView, ProjectState } from "./project-document";
 import {
+  copyMapPreferences,
   levelRows,
   PreferenceStore,
   resolvePreferences,
@@ -31,6 +33,23 @@ const PROJECTS = "projects";
 const PREFERENCES = "preferences";
 const LATEST_PROJECT = "latestProject";
 const pendingImportKey = (id: string) => `pendingImport/${id}`;
+// The mark a deleted map leaves; see `ProjectRepository.remove`.
+const DELETED = "deleted/";
+interface DeletedMark {
+  // Its cloud copy is still to be deleted.
+  cloud: boolean;
+  // Deleted on another device: the cloud said the account deleted it.
+  elsewhere?: boolean;
+  // The map this device kept of it, holding the changes made here that the
+  // cloud never got; see `ProjectRepository.keep`.
+  kept?: string;
+  // Not deleted: another device saved a different map under its id, and
+  // `kept` is this device's map, whole (see `foreignCopy` in project-sync.ts).
+  foreign?: boolean;
+}
+// What a map imported under a fresh id, because the id its backup names was
+// taken elsewhere, took instead; see `ProjectRepository.importedAs`.
+const IMPORTED_AS = "importedAs/";
 const DEFAULT_OPEN_TIMEOUT_MS = 10_000;
 const TRIM_DELAY_MS = 1000;
 
@@ -228,7 +247,11 @@ function openDatabase(
 }
 
 // Reads a project without creating, hydrating, or writing its database.
-async function readStoredName(name: string, id: string, timeoutMs: number) {
+async function readStoredView(
+  name: string,
+  id: string,
+  timeoutMs: number,
+): Promise<DocumentView | undefined> {
   const db = await openDatabase(name, timeoutMs);
   if (!db) return;
   try {
@@ -238,7 +261,7 @@ async function readStoredName(name: string, id: string, timeoutMs: number) {
     const doc = openProjectDocument(id, updates);
     const state = readProject(doc);
     doc.destroy();
-    return state.status === "ready" ? { name: state.view.name } : undefined;
+    return state.status === "ready" ? state.view : undefined;
   } catch {
     return;
   } finally {
@@ -1059,13 +1082,52 @@ export class ProjectRepository {
     return this.#createFromSeed(id, seed);
   }
 
-  // Imports complete validated content as one update under a fresh project UUID.
-  async importContent(content: DocumentView) {
-    const id = crypto.randomUUID();
+  // Imports complete validated content as one update. It keeps `id`, the id
+  // its backup names, when no map here has that id, so links to it from
+  // other imported maps still lead to it; otherwise, as for a copy of a map
+  // still here, it takes a fresh UUID.
+  async importContent(content: DocumentView, id?: string) {
+    if (id && (await this.#restorable(id)) && !(await this.hasProject(id)))
+      try {
+        return await this.#importAs(id, content);
+      } catch (error) {
+        // Another tab took the id meanwhile.
+        if (!(error instanceof ProjectExistsError)) throw error;
+      }
+    return this.#importAs(crypto.randomUUID(), content);
+  }
+
+  // A backup of a map deleted here brings it back under its id, so the
+  // links that showed "Map not found" lead to it again: its deleted mark
+  // goes. Only signed out: the cloud refuses an account's deleted map's id
+  // to a new map, as its other devices may still hold the old history, so
+  // there the import takes a fresh id and the links follow it. Not while its cloud copy is still to be deleted, which would
+  // delete the restored map too; that import takes a fresh id.
+  async #restorable(id: string) {
+    const mark = (await this.deleted()).get(id);
+    if (!mark) return true;
+    if (mark.cloud) return false;
+    await this.#catalog.setPreference(`${DELETED}${id}`, undefined);
+    return true;
+  }
+
+  async #importAs(id: string, content: DocumentView) {
     const seed = importProjectDocument(id, content);
     return Object.assign(await this.#createFromSeed(id, seed, true), {
       importedIds: seed.importedIds,
     });
+  }
+
+  // Whether this repository has a map with this id in any form: listed,
+  // stored, open, being imported, or reserved for a claimed copy.
+  async hasProject(id: string) {
+    this.#assertOpen();
+    return (
+      this.#pendingImports.has(id) ||
+      this.#memoryEntries.has(id) ||
+      !!(await this.#catalog.get(id)) ||
+      (await this.#exists(id))
+    );
   }
 
   // Whether a map with this id is open here or stored in this browser.
@@ -1150,6 +1212,8 @@ export class ProjectRepository {
       initialSnapshot,
     }: { remember?: boolean; initialSnapshot?: Uint8Array } = {},
   ) {
+    // Opening would make a deleted map's storage again.
+    if (await this.isDeleted(id)) throw new Error("This map was deleted.");
     const handle = await this.#acquire(id, initialSnapshot);
     if (initialSnapshot && handle.saving.cloud)
       handle.doc.merge(initialSnapshot, ORIGIN.remote);
@@ -1157,15 +1221,36 @@ export class ProjectRepository {
     return handle;
   }
 
+  // What a map holds, to show it inside another map: from the live document
+  // when this tab has it open, otherwise from what is stored, without opening
+  // a session. Undefined when neither has it, such as a map kept only in the
+  // cloud.
+  async readView(id: string): Promise<DocumentView | undefined> {
+    this.#assertOpen();
+    const record = this.#sessions.get(id);
+    if (record) {
+      const session = await record.session.catch(() => undefined);
+      const state = session && readProject(session.doc);
+      if (state?.status === "ready") return state.view;
+    }
+    return readStoredView(this.names.project(id), id, this.#timeoutMs);
+  }
+
   // Also registers stored documents whose catalog write was interrupted.
-  async list({ includeClaims = false } = {}): Promise<CatalogEntry[]> {
+  // `includeDeleted`: also maps marked deleted whose data is still here, as
+  // while a delete is under way.
+  async list({
+    includeClaims = false,
+    includeDeleted = false,
+  } = {}): Promise<CatalogEntry[]> {
     this.#assertOpen();
     const stored = await this.#storedProjects();
+    const deleted = await this.deleted();
     const entries = new Map(
       (await this.#catalog.all()).map((entry) => [entry.id, entry]),
     );
     for (const id of stored ?? [])
-      if (!entries.has(id)) {
+      if (!entries.has(id) && !deleted.has(id)) {
         const entry = await this.#recover(id).catch(() => undefined);
         if (entry) entries.set(id, entry);
       }
@@ -1179,8 +1264,143 @@ export class ProjectRepository {
           this.#memoryEntries.has(entry.id) ||
           (!this.#volatile.has(entry.id) && (!stored || stored.has(entry.id))),
       )
+      .filter((entry) => includeDeleted || !deleted.has(entry.id))
       .filter((entry) => includeClaims || !hiddenByClaim(entry))
       .sort(byName);
+  }
+
+  // Deletes a map from this browser for good: its document, catalog entry
+  // and device preferences. A mark stays behind, so nothing brings the map
+  // back: a sync or another tab that still has it open, or a cloud listing
+  // read before the delete. An account's map also has its cloud copy, and
+  // with it its share link, deleted by the cloud workspace (see
+  // `deleteCloudCopies` in project-sync.ts). `elsewhere`: the account
+  // deleted it on another device, so no cloud copy is left to delete.
+  async remove(
+    id: string,
+    {
+      elsewhere = false,
+      kept,
+      foreign,
+    }: { elsewhere?: boolean; kept?: string; foreign?: boolean } = {},
+  ) {
+    await this.markDeleted(id, { elsewhere, kept, foreign });
+    if (this.#latest === id) this.#latest = undefined;
+    this.#memoryEntries.delete(id);
+    this.#volatile.delete(id);
+    this.#registeredCloud.delete(id);
+    this.#attemptedCloud.delete(id);
+    this.#cloudVersions.delete(id);
+    for (const key of this.#memoryPreferences.keys())
+      if (key.startsWith(`project/${id}/`)) this.#memoryPreferences.delete(key);
+    await this.#catalog.remove(id);
+    this.#announce();
+    // A tab that holds the map open closes its copy when asked; one that
+    // doesn't in time leaves it behind, hidden by the mark, until it drops
+    // the map and deletes it again.
+    await deleteDatabase(this.names.project(id), this.#timeoutMs).catch(
+      () => {},
+    );
+  }
+
+  // The mark alone, first thing when a delete is confirmed: even if the tab
+  // closes before `remove` runs, the map is gone from the list, can't be
+  // opened, and its cloud copy is still deleted on a later visit.
+  async markDeleted(
+    id: string,
+    {
+      elsewhere = false,
+      kept,
+      foreign,
+    }: { elsewhere?: boolean; kept?: string; foreign?: boolean } = {},
+  ) {
+    this.#assertOpen();
+    const mark: DeletedMark = elsewhere
+      ? {
+          cloud: false,
+          elsewhere,
+          ...(kept && { kept }),
+          ...(foreign && { foreign }),
+        }
+      : { cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE };
+    await this.#catalog.updatePreference(
+      `${DELETED}${id}`,
+      (value) => value ?? mark,
+    );
+    // Other tabs learn of it now: this one may close before `remove`.
+    this.#announce();
+  }
+
+  // Keeps what this device holds of a map about to be deleted, history and
+  // all, as a new map under a fresh id beside it, named to say so, with the
+  // map's own preferences. Gives the new map's id and name. A map deleted on another
+  // device keeps this way the changes made here that the cloud never got.
+  async keep(id: string, doc: ProjectDocument) {
+    this.#assertOpen();
+    const kept = crypto.randomUUID();
+    const seed = openProjectDocument(kept, [doc.snapshot()]);
+    const base = [...(projectName(doc) || "Untitled map")];
+    const name = `${base.length > 100 ? `${base.slice(0, 99).join("")}…` : base.join("")} (kept from this device)`;
+    renameProject(seed, name);
+    await copyMapPreferences(this.preferences, id, this.preferences, kept);
+    const handle = await this.#createFromSeed(kept, seed);
+    await handle.close();
+    return { id: kept, name };
+  }
+
+  // Takes back a mark whose delete could not go ahead.
+  async unmarkDeleted(id: string) {
+    this.#assertOpen();
+    await this.#catalog.setPreference(`${DELETED}${id}`, undefined);
+    this.#announce();
+  }
+
+  async isDeleted(id: string) {
+    return (await this.#catalog.preference(`${DELETED}${id}`)) !== undefined;
+  }
+
+  // The maps deleted here, each with whether its cloud copy is still to go
+  // and whether it was deleted on another device.
+  async deleted(): Promise<Map<string, DeletedMark>> {
+    this.#assertOpen();
+    return new Map(
+      (await this.#catalog.preferences(DELETED)).map(([key, value]) => {
+        const mark = value as DeletedMark | undefined;
+        return [
+          key.slice(DELETED.length),
+          {
+            cloud: !!mark?.cloud,
+            ...(mark?.elsewhere && { elsewhere: true }),
+            ...(typeof mark?.kept === "string" && { kept: mark.kept }),
+            ...(mark?.foreign && { foreign: true }),
+          },
+        ];
+      }),
+    );
+  }
+
+  // The cloud copy of a deleted map is gone.
+  async markCloudDeleted(id: string) {
+    this.#assertOpen();
+    await this.#catalog.setPreference(`${DELETED}${id}`, { cloud: false });
+  }
+
+  // The maps imported here under a fresh id because the id their backups
+  // name was taken elsewhere (another account's, or another map's in the
+  // cloud): each such id, with the id the map took instead. Links to the old
+  // id lead to the new one; see import-reroutes.ts.
+  async importedAs(): Promise<Map<string, string>> {
+    this.#assertOpen();
+    const moved = new Map<string, string>();
+    for (const [key, value] of await this.#catalog.preferences(IMPORTED_AS))
+      if (typeof value === "string" && isProjectId(value))
+        moved.set(key.slice(IMPORTED_AS.length), value);
+    return moved;
+  }
+
+  async markImportedAs(original: string, id: string) {
+    this.#assertOpen();
+    await this.#catalog.setPreference(`${IMPORTED_AS}${original}`, id);
   }
 
   // Nothing uploads an anonymous map, whatever its cloud switch says.
@@ -1193,9 +1413,12 @@ export class ProjectRepository {
 
   async latestProject(): Promise<string | undefined> {
     this.#assertOpen();
-    if (this.#latest) return this.#latest;
+    // Another tab may have deleted the map this one remembers.
+    if (this.#latest && !(await this.isDeleted(this.#latest)))
+      return this.#latest;
     const id = await this.#catalog.preference(LATEST_PROJECT);
     if (typeof id !== "string" || !isProjectId(id)) return;
+    if (await this.isDeleted(id)) return;
     const entry = await this.#catalog.get(id);
     if (entry) return hiddenByClaim(entry) ? undefined : id;
     return (await this.#recover(id))?.id;
@@ -1290,6 +1513,21 @@ export class ProjectRepository {
     );
   }
 
+  // When a map was made, as far as this browser knows.
+  async createdAt(id: string) {
+    this.#assertOpen();
+    return (await this.#catalog.get(id))?.createdAt;
+  }
+
+  // When a map downloaded from the cloud was made, if before it came here.
+  async setCreatedAt(id: string, createdAt: string) {
+    this.#assertOpen();
+    const { written } = await this.#catalog.update(id, (entry) =>
+      entry && createdAt < entry.createdAt ? { ...entry, createdAt } : entry,
+    );
+    if (written) this.#announce();
+  }
+
   async markRegistered(id: string) {
     this.#assertOpen();
     this.#registeredCloud.add(id);
@@ -1339,7 +1577,13 @@ export class ProjectRepository {
     return entry?.claim;
   }
 
-  async reserveClaim(id: string, name: string, source: string) {
+  // `createdAt`: when the map being copied was made, which the copy keeps.
+  async reserveClaim(
+    id: string,
+    name: string,
+    source: string,
+    createdAt = new Date().toISOString(),
+  ) {
     this.#assertOpen();
     const { entry, written } = await this.#catalog.update(
       id,
@@ -1347,7 +1591,7 @@ export class ProjectRepository {
         entry ?? {
           id,
           name,
-          createdAt: new Date().toISOString(),
+          createdAt,
           registration: "pending",
           claimPending: true,
           claimSource: source,
@@ -1355,6 +1599,20 @@ export class ProjectRepository {
     );
     if (written) this.#announce();
     return entry?.claimSource === source;
+  }
+
+  // A claimed copy whose id the cloud refused: its reservation and what was
+  // written under it go, so nothing here takes that id for a map, such as
+  // an import deciding whether links to it lead elsewhere.
+  async abandonClaim(id: string, source: string) {
+    this.#assertOpen();
+    const entry = await this.#catalog.get(id);
+    if (!entry?.claimPending || entry.claimSource !== source) return;
+    await this.#catalog.remove(id);
+    this.#announce();
+    await deleteDatabase(this.names.project(id), this.#timeoutMs).catch(
+      () => {},
+    );
   }
 
   async releaseClaim(id: string) {
@@ -1497,6 +1755,8 @@ export class ProjectRepository {
     if (session.durability().status === "unsaved") return;
     const name = projectName(session.doc);
     if (name === undefined) return;
+    // A deleted map still open somewhere stays out of the catalog.
+    if (await this.isDeleted(session.id)) return;
     const saving = session.saving;
     if (!saving.local) {
       const previous = await this.#catalog.get(session.id);
@@ -1577,10 +1837,11 @@ export class ProjectRepository {
   async #recover(id: string) {
     if (
       this.#pendingImports.has(id) ||
-      (await this.#catalog.preference(pendingImportKey(id)))
+      (await this.#catalog.preference(pendingImportKey(id))) ||
+      (await this.isDeleted(id))
     )
       return;
-    const stored = await readStoredName(
+    const stored = await readStoredView(
       this.names.project(id),
       id,
       this.#timeoutMs,

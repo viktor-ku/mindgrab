@@ -29,6 +29,8 @@ export interface SessionState {
     | "expired"
     | "anonymous";
   message?: string;
+  // Set when the change came from another tab.
+  elsewhere?: true;
 }
 
 export function authStorageKey(deployment: string) {
@@ -176,6 +178,7 @@ export class AuthSession {
     this.#emit({
       user: parsed.data.user,
       status: parsed.data.signedOut ? "anonymous" : "checking",
+      elsewhere: true,
     });
     if (!parsed.data.signedOut && !parsed.data.navigating) void this.check();
   };

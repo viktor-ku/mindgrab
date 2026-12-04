@@ -43,6 +43,19 @@ export const saveRetryDelay = (attempt: number) =>
   Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
 
 // Services outside Solid's component tree use the same mutation cache.
+// A query's data, without suspending: solid-query's own `data` is a
+// resource, and reading it while the query fetches (a retry, a poll, a
+// refetch on focus) suspends the nearest Suspense boundary, which takes the
+// page, and the focus in it, off the screen for a moment. Read the cache
+// instead, tracked by the query result passed in.
+export function cachedData<T>(
+  result: { dataUpdatedAt: number },
+  queryKey: QueryKey,
+): T | undefined {
+  void result.dataUpdatedAt;
+  return queryClient.getQueryData<T>(queryKey);
+}
+
 export function executeMutation<TData, TVariables>(
   client: QueryClient,
   options: MutationOptions<TData, Error, TVariables>,

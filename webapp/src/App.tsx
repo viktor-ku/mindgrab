@@ -10,9 +10,14 @@ import { MAP_IMAGE_PADDING } from "./map-image";
 import {
   createMutation,
   createQuery,
+  queryOptions,
   useQueryClient,
 } from "@tanstack/solid-query";
-import { getRouteApi, useRouter } from "@tanstack/solid-router";
+import {
+  getRouteApi,
+  type HistoryState,
+  useRouter,
+} from "@tanstack/solid-router";
 import type { PreferenceTab } from "./app-search";
 import { catalogKey, QUICK_RETRIES, saveRetryDelay } from "./query-client";
 import {
@@ -58,12 +63,16 @@ import {
   LIMITS,
   moveNode,
   ORIGIN,
+  projectForest,
+  projectName,
+  setNodeMap,
   setNodeNote,
   renameProject,
   reorderNode,
   setNodeColor,
   translateSubtree,
 } from "./project-document";
+import type { ForestNode } from "./project-document";
 import { createProjectView } from "./project-view";
 import {
   adoptLegacyPreferences,
@@ -144,12 +153,15 @@ import {
   ChevronRightIcon,
   ChildIcon,
   CloseIcon,
+  EyeIcon,
   FitMapIcon,
   FocusIcon,
   FoldIcon,
   MinusIcon,
   MoreIcon,
   NoteIcon,
+  LinkIcon,
+  OpenMapIcon,
   OutlineIcon,
   PlusIcon,
   RedoIcon,
@@ -160,6 +172,7 @@ import {
   UnfoldIcon,
 } from "./icons";
 import { searchNodes } from "./search";
+import { shareUrl } from "./shared-project";
 import { AccountControls } from "./AccountControls";
 import {
   analyticsEnabled,
@@ -178,6 +191,12 @@ import {
   flagLateEdits,
   waitingToCopy,
 } from "./anonymous-claims";
+import {
+  importedHere,
+  importReroutes,
+  relinkContent,
+  relinkImported,
+} from "./import-reroutes";
 import { LoroApi, SyncError } from "./loro-api";
 import type {
   DropTarget,
@@ -187,7 +206,11 @@ import type {
   NodeSize,
 } from "./mind-map";
 import { backendDeployment } from "./backend";
-import { CloudWorkspace, openLatestCloudProject } from "./project-sync";
+import {
+  CloudWorkspace,
+  fetchCloudProject,
+  openLatestCloudProject,
+} from "./project-sync";
 import type { CloudStatus } from "./project-sync";
 import { createLocalSave } from "./local-save";
 import { SaveErrorDialog } from "./SaveErrorDialog";
@@ -203,6 +226,17 @@ import {
 import { StylePanel } from "./StylePanel";
 import type { ColorScope } from "./StylePanel";
 import { press } from "./press";
+import {
+  MapIdeaThumb,
+  mapIdeaCue,
+  mapIdeaSubtitle,
+  mapShape,
+} from "./map-thumb";
+import { LinkMapPicker } from "./LinkMapPicker";
+import { clipName, truncate, twinLabel } from "./link-map-picker";
+import type { LinkMapChoice } from "./LinkMapPicker";
+import { MapPeek, PEEK_SHEET_BELOW } from "./MapPeek";
+import type { MapIdeaLook } from "./map-thumb";
 
 const ARROW_DIRECTIONS: ReadonlyMap<string, "left" | "right" | "up" | "down"> =
   new Map([
@@ -272,6 +306,21 @@ function storeFlag(key: string, value: boolean) {
 }
 
 const OUTLINE_KEY = "mindgrab:outline-open";
+
+// Text with the part a search matched marked, when it matched there.
+function Marked(props: { text: string; match?: [number, number] }) {
+  return (
+    <Show when={props.match} fallback={props.text}>
+      {(match) => (
+        <>
+          {props.text.slice(0, match()[0])}
+          <mark>{props.text.slice(match()[0], match()[1])}</mark>
+          {props.text.slice(match()[1])}
+        </>
+      )}
+    </Show>
+  );
+}
 
 function NodeEditor(props: {
   doc: ProjectDocument;
@@ -398,6 +447,8 @@ export function Node(props: {
   note: boolean;
   descendants: number;
   collapsed: boolean;
+  // Set when the idea stands for another map: how that map shows on it.
+  map?: MapIdeaLook;
   onToggleCollapse: () => void;
   onSize: (size: NodeSize) => void;
   onSelect: () => void;
@@ -409,6 +460,8 @@ export function Node(props: {
 }) {
   let container!: HTMLDivElement;
   const look = () => nodeLook(props.color, props.root);
+  const subtitle = () =>
+    props.map && mapIdeaSubtitle(props.map, props.text || "New idea");
   onMount(() => {
     const observer = new ResizeObserver(([entry]) => {
       // Layout sizes stay in canvas units even when the viewport is zoomed.
@@ -424,11 +477,14 @@ export function Node(props: {
     // biome-ignore lint/a11y/noStaticElementInteractions: The wrapper handles pointer dragging and bubbled clicks from its button.
     <div
       ref={container}
-      class="map-node cursor-pointer select-none absolute w-max max-w-56 leading-6"
+      class="map-node cursor-pointer select-none absolute w-max leading-6"
       classList={{
         "map-node-dragging": props.dragging,
         "map-node-root": props.root,
+        "max-w-56": !props.map,
+        "max-w-72 map-idea": !!props.map,
       }}
+      data-map-link={props.map?.kind}
       data-no-pan
       data-node-id={props.id}
       data-selected={props.selected}
@@ -478,14 +534,34 @@ export function Node(props: {
                 props.descendants && !props.readOnly ? "Alt+G" : undefined
               }
               // Image export finds an idea's text by this.
-              data-idea-text
+              data-idea-text={props.map ? undefined : ""}
               class={`min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-left cursor-pointer ${
                 props.readOnly
                   ? "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
                   : "outline-none"
               }`}
             >
-              {props.text || "New idea"}
+              <Show when={props.map} fallback={props.text || "New idea"}>
+                <span class="map-idea-label">
+                  <span data-idea-text>{props.text || "New idea"}</span>
+                  <Show
+                    when={subtitle()}
+                    // A map named as its idea shows no subtitle; a screen
+                    // reader still hears that the idea stands for a map.
+                    fallback={<span class="sr-only"> (map)</span>}
+                  >
+                    {(name) => (
+                      <>
+                        {/* The other states say "map" themselves. */}
+                        <Show when={props.map?.kind === "ready"}>
+                          <span class="sr-only"> map:</span>
+                        </Show>
+                        <small class="map-idea-subtitle">{name()}</small>
+                      </>
+                    )}
+                  </Show>
+                </span>
+              </Show>
             </button>
           }
         >
@@ -533,6 +609,7 @@ export function Node(props: {
             +{props.descendants} {props.descendants === 1 ? "idea" : "ideas"}
           </button>
         </Show>
+        <Show when={props.map}>{(look) => <MapIdeaThumb look={look()} />}</Show>
       </div>
     </div>
   );
@@ -559,8 +636,14 @@ const formatDate = (iso: string) => {
       });
 };
 
-const truncate = (text: string, length: number) =>
-  text.length > length ? `${text.slice(0, length - 1).trimEnd()}…` : text;
+// A map's ideas as an outline to paste, keeping notes, colors and links.
+const forestEntry = (node: ForestNode): OutlineEntry => ({
+  text: node.text,
+  ...(node.note && { note: node.note }),
+  color: node.color,
+  ...(node.map && { map: node.map }),
+  children: node.children.map(forestEntry),
+});
 
 interface ContextMenuState {
   x: number;
@@ -573,14 +656,22 @@ interface ContextMenuState {
   keyboard?: boolean;
 }
 
-// The editor is the "/" route; its search carries what is open over the map.
+// The editor is the "/" route; its search carries the open map, `?map=<id>`,
+// and what is open over it.
 const editorRoute = getRouteApi("/");
 
+const MAP_NOT_HERE = "That map isn't here. It was deleted or is out of reach.";
+
 export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
+  // The map the address named when the page loaded; the first open takes it.
+  let requestedMap = untrack(editorRoute.useSearch()).map;
   const deployment = backendDeployment();
   const queryClient = useQueryClient();
   const auth = new AuthSession(deployment, queryClient);
   const [account, setAccount] = createSignal(auth.state);
+  // The signed-in user's id, as a plain accessor for props (see pickerMaps).
+  const signedInId = () =>
+    account().status === "authenticated" ? account().user?.id : undefined;
   let activeUserId = auth.state.user?.id;
   let repository = new ProjectRepository({
     deployment,
@@ -594,9 +685,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   const [anonymousRepo, setAnonymousRepo] = createSignal<ProjectRepository>();
   // Which repository owns the open map; everything owner-sensitive follows it.
   const [activeOwner, setActiveOwner] = createSignal(repository);
-  // A query whose key changes while it has no data suspends the route and
-  // detaches the canvas, which ends an edit in progress; the previous list
-  // stands in until the new one arrives.
+  // Reading the data of a query that has none (a new key, still loading, or
+  // failed before any arrived) suspends the route and detaches the canvas,
+  // which ends an edit in progress; the previous list stands in until the new
+  // one arrives.
   const keepList = (previous: CatalogEntry[] | undefined) => previous ?? [];
   const catalog = createQuery(() => {
     const owner = workspace();
@@ -668,6 +760,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       void queryClient.invalidateQueries({
         queryKey: ["anonymous-claims", deployment],
       });
+      void leaveIfDeleted(source);
     });
     setAnonymousRepo(source);
   }
@@ -794,9 +887,56 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       },
       undefined,
       queryClient,
+      {
+        // The open map's kept copy is announced as it takes the screen.
+        onKept: (name, kept, foreign) => {
+          if (repository !== owner || disposed) return;
+          showNotice({
+            message: foreign
+              ? sameIdMessage(name, kept.name)
+              : `Changes to “${truncate(name, 24)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
+          });
+        },
+        // A new name being typed is a change, kept with the map's copy, as
+        // is an idea being written.
+        drafting: () => {
+          const name = projectNameDraft()?.trim();
+          return (!!name && name !== view().name()) || typedSinceWriting();
+        },
+      },
     );
     if (activeHandle && handleRepository === owner)
       cloud.activate(activeHandle);
+  }
+
+  // One of the account's maps this browser has not downloaded yet, such as
+  // one just made on another device, comes down before it is called
+  // missing. Whether it is here now. A miss is asked again after a moment,
+  // as the map may reach the cloud just after the link to it, then only
+  // once a minute.
+  function fetchAccountMap(owner: ProjectRepository, id: string) {
+    const ownerId = Number(owner.scope.namespace.replace("account-", ""));
+    if (owner.scope.namespace !== accountNamespace(ownerId))
+      return Promise.resolve(false);
+    return queryClient
+      .fetchQuery({
+        queryKey: ["cloud-map", owner.names.catalog, id],
+        queryFn: ({ signal }) =>
+          fetchCloudProject(
+            owner,
+            new LoroApi(undefined, undefined, ownerId, queryClient),
+            id,
+            AbortSignal.any([
+              signal,
+              AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS),
+            ]),
+          ),
+        staleTime: (query) =>
+          query.state.dataUpdateCount < 5 ? 2_000 : 60_000,
+        gcTime: 120_000,
+        retry: false,
+      })
+      .catch(() => false);
   }
 
   function ephemeralDocument() {
@@ -1048,7 +1188,43 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     return true;
   }
 
+  // Which of this tab's repositories keeps the map `id`: the workspace, or
+  // the anonymous one beside an account. Undefined when neither lists it, as
+  // for a map deleted since or one kept by another account.
+  async function ownerOf(id: string, target = repository) {
+    const lists = async (owner: ProjectRepository) =>
+      (await owner.list().catch(() => [])).some((entry) => entry.id === id);
+    if (await lists(target)) return target;
+    const source = anonymousRepo();
+    if (source && source !== target && (await lists(source))) return source;
+    if (await fetchAccountMap(target, id)) return target;
+  }
+
+  // The first map opens from the address when it names one this browser
+  // keeps; otherwise the usual map opens and a notice says why.
   async function openLatestOrCreate(target = repository) {
+    const requested = requestedMap;
+    if (requested) {
+      const owner = await ownerOf(requested, target);
+      if (target !== repository || disposed) return;
+      requestedMap = undefined;
+      const handle = await owner?.open(requested).catch(() => undefined);
+      if (handle && owner) {
+        if (!owned(owner) || disposed) {
+          await handle.close();
+          return;
+        }
+        if (owner !== target) setLookupArmed(true);
+        await arrive(handle, owner);
+        return;
+      }
+    }
+    await openUsualMap(target);
+    if (requested && target === repository && !disposed)
+      showNotice({ message: MAP_NOT_HERE });
+  }
+
+  async function openUsualMap(target: ProjectRepository) {
     const latest = await target.latestProject();
     if (target !== repository || disposed) return;
     const local = (await target.list()).sort(newestFirst);
@@ -1146,6 +1322,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       void queryClient.invalidateQueries({
         queryKey: catalogKey(owner.names.catalog),
       });
+      // A linked map renamed, deleted or changed elsewhere, also while the
+      // picker lists the maps.
+      void queryClient.invalidateQueries({
+        queryKey: ["map-looks", owner.names.catalog],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["map-choices", owner.names.catalog],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["map-backlinks", owner.names.catalog],
+      });
+      void leaveIfDeleted(owner);
     });
     void queryClient.invalidateQueries({
       queryKey: catalogKey(owner.names.catalog),
@@ -1198,7 +1386,21 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (!switchMutation.isPending) switchMutation.mutate(ids);
   }
 
+  // When the map was taken from under the keys by something the user didn't
+  // do here (another tab or device deleting it, Back with the picker open):
+  // an Enter meant for what was there makes no idea in what replaced it.
+  let takenAt = Number.NEGATIVE_INFINITY;
+  let takingMap = false;
+  // A blank map giving way to the account's newest follows another tab's
+  // account change: that switch takes the map from under the keys, whichever
+  // switch makes it, even one started before, and however long the
+  // account's maps take to read. A change made here, or the switch, ends it.
+  let switchTakes = false;
   async function performAccountChanged(state: SessionState) {
+    // Another tab's change reaches here twice, the second time as this
+    // tab's own check: only a change of account made here ends the window.
+    if (state.elsewhere) switchTakes = true;
+    else if (state.user?.id !== activeUserId) switchTakes = false;
     if (disposed) return;
     setAccount(state);
     const nextUserId = state.user?.id;
@@ -1216,6 +1418,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       void refreshClaims();
       return;
     }
+    // A picker open over the old account's map would choose among, or make
+    // a map in, the wrong account: it closes, and its Enter makes nothing.
+    if (untrack(linking)) {
+      takenAt = performance.now();
+      finishLinking();
+    }
+    // So do the Share and Delete dialogs, which would act on the old
+    // account's map, or hold back the map that takes its place.
+    if (state.elsewhere)
+      batch(() => {
+        setShowShare(false);
+        setDeleteOpen(false);
+      });
     activation++;
     // Ends a new browser's cloud lookup and a running migration when their
     // account leaves; a key change alone would not stop them.
@@ -1261,6 +1476,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (repository === nextRepository && !disposed) {
         startCloud();
         void refreshClaims();
+        announceOtherTab(state);
       }
       return;
     }
@@ -1277,6 +1493,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       edited &&
       !!nextUserId &&
       previousRepository.scope.namespace === ANONYMOUS_NAMESPACE;
+    // Another tab signed out or in: the map goes from under the keys, and an
+    // Enter meant for it makes nothing in the next one. Only an edited
+    // placeholder stays, carried into the account.
+    if (!followsSignIn && (previousHandle || state.elsewhere)) takingMap = true;
     const leftBehind =
       edited && !followsSignIn
         ? saveDraft(previousRepository.scope, doc().id, doc().snapshot())
@@ -1311,11 +1531,27 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         setStorageMessage(
           "Could not open this account’s local maps. Retry local saving.",
         );
+    } finally {
+      takingMap = false;
     }
     if (repository === nextRepository && !disposed) {
       startCloud();
       void refreshClaims();
+      announceOtherTab(state);
     }
+  }
+  // A sign-in or sign-out in another tab, said here. It replaces an older
+  // such notice.
+  function announceOtherTab(state: SessionState) {
+    if (!state.elsewhere) return;
+    // A sign-in arrives first as a session still being checked.
+    const user = state.status !== "expired" && state.user;
+    if (!user && state.status !== "anonymous") return;
+    showNotice({
+      message: user
+        ? `Signed in as ${truncate(user.name || user.email || "another account", 40)} in another tab`
+        : "Signed out in another tab",
+    });
   }
 
   function until(ready: () => boolean) {
@@ -1388,6 +1624,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // between two keystrokes rather than never: a refusal while the user is
   // typing is retried at the next pause, as the swap does.
   async function performSwitch(ids: string[]) {
+    // Asked for after another tab's change, the swap takes the map from
+    // under the keys however long a dialog holds it back.
+    const taking = switchTakes;
     const owner = repository;
     const source = anonymousRepo();
     const seed = activeHandle;
@@ -1407,7 +1646,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       }
       // activate closes the handle itself when it refuses.
-      if (await activate(handle, owner, { unless: pristineUnless })) return;
+      takingMap = taking || switchTakes;
+      try {
+        if (await activate(handle, owner, { unless: pristineUnless })) {
+          switchTakes = false;
+          return;
+        }
+      } finally {
+        takingMap = false;
+      }
     }
   }
 
@@ -1436,6 +1683,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     return status && "message" in status ? status.message : "";
   };
   const [saveErrorOpen, setSaveErrorOpen] = createSignal(false);
+  // The dialog that asks before the open map is deleted.
+  const [deleteOpen, setDeleteOpen] = createSignal(false);
   // A retry that turns the dot yellow leaves the details open; a save closes them.
   createEffect(() => {
     if (saveDot().tone !== "error" && saveDot().tone !== "saving")
@@ -1819,6 +2068,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           note: view().note(root.id),
           color: root.color ?? DEFAULT_NODE_COLOR,
           ...(root.position && { position: root.position }),
+          ...(root.map && { map: root.map }),
           children: [],
         },
       ],
@@ -1917,6 +2167,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         // the cloud into it.
         await destination.preferences.sync(api, signal);
         let total = 0;
+        // Maps the account had already, whose ones made here are copies.
+        const held: string[] = [];
         for (;;) {
           const open = untrack(() => {
             const id = openId();
@@ -1935,12 +2187,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                     beforeComplete: (sourceId, targetId) =>
                       swapMutation.mutateAsync({ sourceId, targetId }),
                   },
+                  onHeld: (name) => held.push(name),
                 }
-              : {},
+              : { onHeld: (name) => held.push(name) },
           );
           total += ids.length;
           if (!ids.length) break;
         }
+        if (held.length && !signal.aborted)
+          showNotice({
+            message:
+              held.length === 1
+                ? `“${truncate(held[0] || "Untitled map", 30)}” was already in your account, so the one made here is a copy.`
+                : `${held.length} maps were already in your account, so the ones made here are copies.`,
+          });
         return total;
       },
       // Quick retries, then the slow poll and focus refetch below take over.
@@ -2095,11 +2355,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     setNotice({ ...next, revision: historyCount });
     hideNotice();
   }
+  // An edit makes a notice's action (Undo, Redo) stale, so that notice goes.
+  // One that only says what happened stays its time: it may tell why the
+  // map changed under the keys, as a map deleted elsewhere does.
   createEffect(
     on(
       historyRevision,
       () => {
-        if (notice() && notice()?.revision !== historyCount)
+        const current = notice();
+        if (current?.action && current.revision !== historyCount)
           setNotice(undefined);
       },
       { defer: true },
@@ -2192,6 +2456,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     showShare() ||
     showImage() ||
     saveErrorOpen() ||
+    deleteOpen() ||
+    !!linking() ||
     (isPhone() && menuOpen());
   const savingMutation = createMutation(() => ({
     mutationKey: ["project", "saving"],
@@ -2328,6 +2594,25 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   });
   const [colorScope, setColorScope] = createSignal<ColorScope>("node");
   const [writing, setWriting] = createSignal(false);
+  // The idea being written and its text when writing started. Its letters
+  // reach the map as they are typed, often the cloud too, but until writing
+  // ends they are a change in progress, kept if the map goes elsewhere.
+  let writingFrom: { id: string; text: string } | undefined;
+  createEffect(
+    on(
+      () => (writing() ? selectedId() : undefined),
+      (id) => {
+        writingFrom = id
+          ? { id, text: untrack(() => view().text(id)) }
+          : undefined;
+      },
+    ),
+  );
+  const typedSinceWriting = () =>
+    !!writingFrom &&
+    writing() &&
+    selectedId() === writingFrom.id &&
+    view().text(writingFrom.id) !== writingFrom.text;
   const [contextMenu, setContextMenu] = createSignal<
     ContextMenuState | undefined
   >();
@@ -2544,7 +2829,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (bounds) fitBounds(bounds, 1);
   }
 
-  function fitSelection(id = selectedId()) {
+  function fitSelection(id = selectedId(), maxZoom = 1.5) {
     if (!id) return fitMap();
     const ids = [id];
     const visit = (nodes: MindMapNode[]) => {
@@ -2555,7 +2840,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     };
     visit(findNode(visibleForest(), id)?.next ?? []);
     const bounds = nodeBounds(ids);
-    if (bounds) fitBounds(bounds, 1.5);
+    if (bounds) fitBounds(bounds, maxZoom);
   }
 
   // Pans by the smallest amount that brings the node fully into the room the
@@ -2762,10 +3047,38 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           (id) => view().text(id),
           searchQuery(),
           SEARCH_LIMIT + 1,
+          // A map idea's card shows its map's name, so search finds it by
+          // that name too.
+          (id) => {
+            const map = view().map(id);
+            const look = map === undefined ? undefined : mapLook(map);
+            return look?.kind === "ready" ? look.name : undefined;
+          },
         )
       : [],
   );
   const searchResults = createMemo(() => searchHits().slice(0, SEARCH_LIMIT));
+  // The highlighted row. Results that leave the list under it (an idea
+  // renamed in another tab) leave the last one highlighted, never none: Enter
+  // keeps what is shown highlighted.
+  // The result the arrows, the pointer or a press last highlighted, held by
+  // its idea: an edit elsewhere that drops an earlier match moves it up the
+  // list, not the highlight onto another idea.
+  const [searchHeld, setSearchHeld] = createSignal<string>();
+  function highlightSearch(index: number) {
+    batch(() => {
+      setSearchIndex(index);
+      setSearchHeld(searchResults()[index]?.id);
+    });
+  }
+  const searchShown = () => {
+    const results = searchResults();
+    const held = searchHeld();
+    const at = held ? results.findIndex((result) => result.id === held) : -1;
+    return at >= 0
+      ? at
+      : Math.max(0, Math.min(searchIndex(), results.length - 1));
+  };
   // Moving on from a kept search result retires the way back.
   createEffect(
     on(
@@ -2783,6 +3096,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       searchReturn = snapshotView();
       setReturnView(undefined);
       setSearchIndex(0);
+      setSearchHeld(undefined);
       setSearchOpen(true);
     }
     queueMicrotask(() => {
@@ -2821,24 +3135,62 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   createEffect(
     // Preview follows the query and the highlighted result only. Edits made
     // while searching also change the results, but must not move the
-    // selection (or the editor) to another idea.
-    on([searchQuery, searchIndex], ([, index]) => {
-      const results = untrack(searchResults);
-      const result = results[Math.min(index, results.length - 1)];
-      if (result) untrack(() => previewResult(result.id));
-    }),
+    // selection (or the editor) to another idea: one that only reorders the
+    // list keeps the preview, and one that takes the highlighted result away
+    // moves it to the one highlighted now, unless an idea is being written.
+    on(
+      [searchQuery, searchIndex, () => searchResults()[searchShown()]?.id],
+      ([query, index, id], previous) => {
+        if (!id) return;
+        if (
+          previous &&
+          previous[0] === query &&
+          previous[1] === index &&
+          untrack(writing)
+        )
+          return;
+        if (untrack(selectedId) === id && previous?.[0] === query) return;
+        untrack(() => previewResult(id));
+      },
+    ),
   );
+  // The highlighted result stays in the list's view as the arrows move it.
+  createEffect(() => {
+    const index = searchShown();
+    if (!searchResults().length) return;
+    document
+      .getElementById(`search-result-${index}`)
+      ?.scrollIntoView({ block: "nearest" });
+  });
+  // Keeps the result highlighted now. The list may have changed under the
+  // preview (an idea or a linked map renamed meanwhile), so it is the one
+  // shown highlighted that is selected, not the one previewed earlier.
+  function keepSearchResult(index = searchShown()) {
+    const results = searchResults();
+    const result = results[Math.min(index, results.length - 1)];
+    if (result && selectedId() !== result.id) previewResult(result.id);
+    closeSearch(!!result);
+  }
 
   const projectMenuButton = () =>
     document.querySelector<HTMLButtonElement>(
       'button[aria-label="Project menu"]',
     );
-  function closeProjectMenu() {
-    setMenuOpen(false);
-    projectMenuButton()?.focus({ preventScroll: true });
-  }
   const [mapFilter, setMapFilter] = createSignal("");
-  createEffect(on(showLoad, () => setMapFilter(""), { defer: true }));
+  // The filter shows for more than six maps, and stays while it filters or
+  // has the keys, as maps deleted elsewhere bring the list down to six.
+  const [filterHasKeys, setFilterHasKeys] = createSignal(false);
+  createEffect(
+    on(
+      showLoad,
+      () =>
+        batch(() => {
+          setMapFilter("");
+          setFilterHasKeys(false);
+        }),
+      { defer: true },
+    ),
+  );
   // Newest first; the filter matches names ignoring case.
   const listedProjects = createMemo(() => {
     const query = mapFilter().trim().toLowerCase();
@@ -2846,6 +3198,35 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       .filter((project) => project.name.toLowerCase().includes(query))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   });
+  // The map row with the keys, which a redrawn list gives them back to.
+  let focusedMapRow: string | undefined;
+  let focusedMapIndex = 0;
+  createEffect(
+    on(
+      () => [listedProjects(), showLoad()] as const,
+      ([, shown]) => {
+        const id = focusedMapRow;
+        if (!shown) focusedMapRow = undefined;
+        if (!shown || !id) return;
+        queueMicrotask(() => {
+          if (document.activeElement !== document.body) return;
+          const list = document.getElementById("saved-projects");
+          if (!list) return;
+          // Its row, or, when its map went, the row now in its place, or
+          // Open map when the list is empty.
+          const rows = [
+            ...list.querySelectorAll<HTMLElement>("button[data-map-id]"),
+          ];
+          const row =
+            rows.find((other) => other.dataset.mapId === id) ??
+            rows[Math.min(focusedMapIndex, rows.length - 1)];
+          if (row) row.focus();
+          else closeSavedProjects(list);
+        });
+      },
+      { defer: true },
+    ),
+  );
   let projectMenu: HTMLDivElement | undefined;
   createEffect(() => {
     if (menuOpen())
@@ -3054,6 +3435,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           collapsedIds().has(id),
           details().get(id)?.descendants ?? 0,
           !!view().note(id).trim(),
+          // A map idea's card changes with the map it stands for. (The memo
+          // first runs with the dialog closed, before mapLook is defined.)
+          (() => {
+            const map = view().map(id);
+            return map ? mapLook(map) : null;
+          })(),
         ];
       }),
     ]);
@@ -3071,16 +3458,67 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     setShowImage(true);
   }
 
+  // The view-only links of the maps an outline links to, by map id. They
+  // exist only in this account's cloud, also for a map kept out of it;
+  // without one, or when they can't be read, the outline names the maps
+  // instead.
+  async function linkedShareLinks(ownerId: number | undefined, ids: string[]) {
+    if (!ownerId || !ids.length)
+      return { links: new Map<string, string>(), read: true };
+    try {
+      const links = await queryClient.fetchQuery({
+        queryKey: ["share-links", ownerId, ids] as const,
+        queryFn: ({ signal }) =>
+          new LoroApi(undefined, undefined, ownerId, queryClient).shareLinks(
+            ids,
+            signal,
+          ),
+      });
+      return { links, read: true };
+    } catch {
+      return { links: new Map<string, string>(), read: false };
+    }
+  }
   async function exportMarkdown() {
     finishWriting();
     finishProjectName();
-    try {
-      const name = view().name();
-      await writeMarkdownFile(
+    const current = view();
+    const name = current.name();
+    const roots = forest();
+    const ids = current.maps();
+    const owner = activeOwner();
+    const ownerId = signedInId();
+    // The save dialog opens straight away, while the press still counts as
+    // one; the outline is written once the linked maps are read.
+    // Share links that couldn't be read (offline) leave linked maps written
+    // by name, and the notice says so.
+    let unread = false;
+    const markdown = (async () => {
+      const looks = ids.length
+        ? await queryClient.ensureQueryData(mapLooksOptions(owner, ids))
+        : new Map<string, MapIdeaLook>();
+      const { links, read } = await linkedShareLinks(ownerId, ids);
+      unread = !read;
+      return projectMarkdown(
         name,
-        projectMarkdown(name, forest(), (id) => view().text(id)),
+        roots,
+        (id) => current.text(id),
+        undefined,
+        (map) => {
+          const look = looks.get(map);
+          if (look?.kind !== "ready") return undefined;
+          const token = links.get(map);
+          return { name: look.name, ...(token && { url: shareUrl(token) }) };
+        },
       );
-      showNotice({ message: `Exported “${truncate(name, 40)}” as an outline` });
+    })();
+    try {
+      await writeMarkdownFile(name, markdown);
+      showNotice({
+        message: unread
+          ? `Exported “${truncate(name, 40)}” as an outline. Share links couldn’t be read, so linked maps are named instead.`
+          : `Exported “${truncate(name, 40)}” as an outline`,
+      });
       track("project_exported", {
         format: "markdown",
         idea_count: details().size,
@@ -3301,8 +3739,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     });
   }
 
-  function pasteOutline(entries: OutlineEntry[]) {
-    const parent = selectedId() ?? focusId();
+  function pasteOutline(
+    entries: OutlineEntry[],
+    options: {
+      // Where the ideas go: the selected idea, else the branch in focus.
+      parent?: string;
+      // A change made in the same undo step, such as unlinking a map idea.
+      change?: (doc: ProjectDocument) => void;
+      // What the notice says instead of "Pasted…".
+      message?: (count: number) => string;
+      // Whether showing what arrived may zoom in past the zoom now.
+      zoomIn?: boolean;
+    } = {},
+  ) {
+    const parent = options.parent ?? selectedId() ?? focusId();
     const count = outlineSize(entries);
     if (details().size + count > LIMITS.nodes) {
       showNotice({
@@ -3331,6 +3781,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               const init = {
                 text: entry.text.slice(0, LIMITS.text),
                 color: entry.color ?? preferences().newIdeaColor,
+                // A link to this very map would only lead back here.
+                map: entry.map === doc.id ? undefined : entry.map,
               };
               const id = under
                 ? createChild(doc, under, init)
@@ -3344,6 +3796,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             }
           };
           make(entries, parent, start);
+          options.change?.(doc);
         }),
       );
     } catch (error) {
@@ -3356,17 +3809,25 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       return;
     }
     if (!first) return;
-    track("outline_pasted", { idea_count: count, flattened });
+    if (!options.message)
+      track("outline_pasted", { idea_count: count, flattened });
     if (parent) revealNode(first);
     setSelectedId(first);
     // Show what arrived once the new ideas have been measured.
     if (count > 1) {
       requestAnimationFrame(() =>
-        requestAnimationFrame(() => (parent ? fitSelection(parent) : fitMap())),
+        requestAnimationFrame(() =>
+          parent
+            ? fitSelection(
+                parent,
+                options.zoomIn === false ? Math.min(1.5, zoom()) : 1.5,
+              )
+            : fitMap(),
+        ),
       );
     }
     showNotice({
-      message: `Pasted ${count} ${count === 1 ? "idea" : "ideas"}${parent ? ` under “${nodeLabel(parent)}”` : ""}${
+      message: `${options.message?.(count) ?? `Pasted ${count} ${count === 1 ? "idea" : "ideas"}${parent ? ` under “${nodeLabel(parent)}”` : ""}`}${
         flattened
           ? ` · levels past ${MAX_DEPTH} were flattened`
           : shortened
@@ -3376,6 +3837,1029 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       action: { label: "Undo", run: undo },
     });
   }
+
+  // Map ideas: ideas that stand for another map. The open map's repository
+  // holds the maps they link to; their names come from its catalog and their
+  // shapes from what each map holds.
+  const mapLooksOptions = (owner: ProjectRepository, ids: string[]) =>
+    queryOptions({
+      queryKey: ["map-looks", owner.names.catalog, ids] as const,
+      queryFn: () => readMapLooks(owner, ids),
+    });
+  const mapLooksQuery = createQuery(() => {
+    const ids = view().maps();
+    return {
+      ...mapLooksOptions(activeOwner(), ids),
+      enabled: ids.length > 0,
+      staleTime: 0,
+      // A linked map edited in another tab changes its shape without a
+      // catalog change, so looks are read again now and then; sooner while
+      // one is missing, as it may be on its way from another device.
+      refetchInterval: (query: {
+        state: { data?: Map<string, MapIdeaLook> };
+      }) =>
+        [...(query.state.data?.values() ?? [])].some(
+          (look) => look.kind === "missing",
+        )
+          ? 3_000
+          : 15_000,
+      refetchOnWindowFocus: true,
+      // Never without data, or linking the first map idea would suspend the
+      // route and detach the canvas (see keepList); ideas show as loading.
+      placeholderData: (previous?: Map<string, MapIdeaLook>) =>
+        previous ?? new Map<string, MapIdeaLook>(),
+    };
+  });
+  async function readMapLooks(owner: ProjectRepository, ids: string[]) {
+    let entries = new Map(
+      (await owner.list()).map((entry) => [entry.id, entry]),
+    );
+    // Maps made on another device and not downloaded yet come down first.
+    const fetched = await Promise.all(
+      ids
+        .filter((id) => !entries.has(id))
+        .map((id) => fetchAccountMap(owner, id)),
+    );
+    if (fetched.some(Boolean))
+      entries = new Map((await owner.list()).map((entry) => [entry.id, entry]));
+    const looks = new Map<string, MapIdeaLook>();
+    await Promise.all(
+      ids.map(async (id) => {
+        const entry = entries.get(id);
+        const stored = entry ? await owner.readView(id) : undefined;
+        looks.set(
+          id,
+          entry
+            ? {
+                kind: "ready",
+                name: stored?.name ?? entry.name,
+                shape: stored && mapShape(stored),
+              }
+            : { kind: "missing" },
+        );
+      }),
+    );
+    return looks;
+  }
+  const mapLook = (map: string): MapIdeaLook =>
+    mapLooksQuery.data?.get(map) ?? { kind: "loading" };
+  const mapName = (map: string) => {
+    const look = mapLook(map);
+    return look.kind === "ready" ? look.name : "the map";
+  };
+  // The map the one selected idea stands for.
+  const selectedMap = () => {
+    const id = selectedId();
+    return id && !multiSelected() ? view().map(id) : undefined;
+  };
+  // Whether a map idea's map can be opened or peeked into now: read, found,
+  // and not the map already open.
+  const canVisit = (map: string) =>
+    map !== doc().id && mapLook(map).kind === "ready";
+  const visitable = (map: string) => {
+    if (canVisit(map)) return true;
+    const kind = mapLook(map).kind;
+    showNotice({
+      message:
+        map === doc().id
+          ? "This idea stands for the map that's open."
+          : kind === "loading"
+            ? "Still reading that map. Try again in a moment."
+            : MAP_NOT_HERE,
+    });
+    return false;
+  };
+
+  // The maps opened through map ideas, so each can lead back to where it was
+  // opened from. A step stays while its map is the one open.
+  interface MapTrailStep {
+    // Names the step in history entries (see the address below).
+    key: string;
+    from: string;
+    name: string;
+    idea: string;
+    to: string;
+    toName: string;
+    owner: ProjectRepository;
+    // The view and branch focus to come back to, and the view leaving that
+    // focus returns to.
+    view: ViewSnapshot;
+    focus?: string;
+    focusReturn?: ViewSnapshot;
+    // The layout anchors that go with them: inside the focus, and for the
+    // whole map it returns to.
+    anchor?: LayoutAnchor;
+    focusReturnAnchor?: LayoutAnchor;
+    // The view of the map it led to, as Back left it, for Forward to take
+    // the step again into.
+    ahead?: {
+      view: ViewSnapshot;
+      anchor?: LayoutAnchor;
+      focus?: string;
+      focusReturn?: ViewSnapshot;
+      focusReturnAnchor?: LayoutAnchor;
+    };
+  }
+  const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
+  // Every step this tab has taken, for the history entries that name them.
+  const trailSteps = new Map<string, MapTrailStep>();
+  // A map chosen from the Open map list, which no trail step led to.
+  let openedOffTrail: string | undefined;
+  // The trail, up to the open map `id`. Effects that follow the open map run
+  // in no set order, so the address effect fits it too before naming it in
+  // the new history entry; fitting it twice changes nothing.
+  function fitTrail(id: string) {
+    // Even one the trail passed through: its way back would name an
+    // earlier map while Back, like the trail button, goes to the map it
+    // was chosen from.
+    const off = openedOffTrail === id;
+    if (off) openedOffTrail = undefined;
+    setMapTrail((trail) => {
+      if (off) return trail.length ? [] : trail;
+      let end = trail.length;
+      while (end && trail[end - 1].to !== id) end--;
+      return end === trail.length ? trail : trail.slice(0, end);
+    });
+  }
+  createEffect(on(() => doc().id, fitTrail, { defer: true }));
+
+  // The open map's address, `?map=<id>`. A map the user opens gets a new
+  // history entry; one that comes on screen by itself (the first map, a copy
+  // made at sign-in, another account's map) takes the current entry's place.
+  // Each entry also names the trail steps that led to its map, so Back and
+  // Forward retrace the trail as its own back button does.
+  type AddressMode = "push" | "replace" | "none";
+  // How the next commit of map `id` changes the address: "none" when the
+  // address already moved there, as on Back.
+  let addressIntent: { id: string; mode: AddressMode } | undefined;
+  function intendAddress(id: string, mode: AddressMode) {
+    addressIntent = { id, mode };
+  }
+  function dropIntent(id: string) {
+    if (addressIntent?.id === id) addressIntent = undefined;
+  }
+  // The history state that names the trail to the open map.
+  const trailState = () =>
+    ({ mapTrail: mapTrail().map((step) => step.key) }) as HistoryState;
+  // The trail the current history entry names.
+  const entryTrail = (): string[] => {
+    const keys = (router.history.location.state as { mapTrail?: unknown })
+      .mapTrail;
+    return Array.isArray(keys)
+      ? keys.filter((key): key is string => typeof key === "string")
+      : [];
+  };
+  // The map on screen once it is stored; a placeholder has no address yet.
+  const shownMap = createMemo(() => {
+    const id = doc().id;
+    return activeHandle?.id === id ? id : undefined;
+  });
+  const addressedMap = createMemo(() => search().map);
+  createEffect(
+    on(
+      shownMap,
+      (id) => {
+        if (!id) return;
+        const intent = addressIntent?.id === id ? addressIntent : undefined;
+        if (intent) addressIntent = undefined;
+        if (intent?.mode === "none" || search().map === id) return;
+        fitTrail(id);
+        void navigate({
+          search: (prev) => ({ ...prev, map: id }),
+          replace: intent?.mode !== "push",
+          state: trailState(),
+        });
+      },
+      { defer: true },
+    ),
+  );
+  // The address moved without the map, as on Back, Forward or an edited
+  // address: the map follows it.
+  const addressMutation = createMutation(() => ({
+    mutationKey: ["project", "address"],
+    scope: { id: "address" },
+    mutationFn: performFollowAddress,
+  }));
+  // Each move is queued even when it names the map on screen: an open still
+  // under way (Forward, then Back at once) would otherwise leave the map it
+  // was opening on screen under the address of the one before. Queued, it
+  // checks again once that open is done.
+  createEffect(
+    on(
+      addressedMap,
+      (map) => {
+        if (map && activeHandle) addressMutation.mutate(map);
+      },
+      { defer: true },
+    ),
+  );
+  async function performFollowAddress(map: string) {
+    const wanted = () =>
+      !disposed &&
+      untrack(addressedMap) === map &&
+      (doc().id !== map || leavingDeleted === map);
+    await until(() => !openMutation.isPending);
+    // Back went on past a deleted map's entry to an earlier visit of the
+    // map still open, as round a trail that came back to it: the trail steps
+    // back to that visit in place, as if its map had opened again.
+    const trail = mapTrail();
+    const last = trail.at(-1);
+    const keys = entryTrail();
+    const skipped = skippedStep;
+    skippedStep = undefined;
+    if (
+      !disposed &&
+      untrack(addressedMap) === map &&
+      doc().id === map &&
+      leavingDeleted !== map
+    ) {
+      // The step back is the open trail's last, or the one into the entry
+      // just skipped (once the trail button found its map deleted).
+      const back =
+        last?.from === map &&
+        keys.length === trail.length - 1 &&
+        keys.every((key, index) => trail[index].key === key)
+          ? last
+          : skipped?.from === map
+            ? skipped
+            : undefined;
+      const steps = keys.flatMap((key) => trailSteps.get(key) ?? []);
+      if (
+        back &&
+        steps.length === keys.length &&
+        steps.every(
+          (step, index) => !index || step.from === steps[index - 1].to,
+        ) &&
+        (steps.at(-1)?.to ?? map) === map
+      ) {
+        finishWriting();
+        setPeek(undefined);
+        setMapTrail(steps);
+        returnAlong(back);
+        // Its notice was said on the way: no open is left to say it.
+        passedDeleted = undefined;
+        return;
+      }
+    }
+    if (!wanted()) return;
+    finishWriting();
+    setPeek(undefined);
+    if (leavingDeleted === map) {
+      // The deleted map being left, met again further back along a trail
+      // that came round to it: Back goes on past it too.
+      if (mapTrail().at(-1)?.from === map) await backAlongTrail("none");
+      if (untrack(addressedMap) === map) leaveDeadEntry();
+      return;
+    }
+    // Back along the trail, unless this is Forward to the same map again,
+    // as round a trail that comes back to where it began.
+    const index = historyIndex();
+    const forward =
+      index !== undefined && shownIndex !== undefined && index > shownIndex;
+    if (!forward && mapTrail().at(-1)?.from === map)
+      await backAlongTrail("none");
+    else {
+      // Forward along a step this tab took: it is taken again from here.
+      // (Back onto the entry it led to, once the trail button found its map
+      // deleted and cleared the trail, is no step taken again.)
+      const ahead = forward ? trailSteps.get(keys.at(-1) ?? "") : undefined;
+      const step =
+        ahead?.to === map &&
+        ahead.from === doc().id &&
+        view().map(ahead.idea) === map
+          ? takeStep(ahead.idea, map, ahead.key)
+          : undefined;
+      const owner = step?.owner ?? (await ownerOf(map));
+      if (!wanted()) return;
+      if (!owner) {
+        // A map the trail led to says it was deleted, as Back past it along
+        // the trail does.
+        const into = trailSteps.get(keys.at(-1) ?? "");
+        const deleted =
+          into?.to === map &&
+          (await into.owner.isDeleted(map).catch(() => false));
+        if (!wanted()) return;
+        const message = deleted
+          ? `“${truncate(into.toName, 40)}” was deleted`
+          : MAP_NOT_HERE;
+        showNotice({ message });
+        if (into?.to === map && !forward) {
+          skippedStep = into;
+          // The map Back goes on to keeps this said as it opens.
+          if (deleted)
+            passedDeleted = {
+              names: [`“${truncate(into.toName, 40)}”`],
+              message,
+              at: Date.now(),
+            };
+        }
+        return leaveDeadEntry();
+      }
+      if (step) setMapTrail((trail) => [...trail, step]);
+      intendAddress(map, "none");
+      try {
+        await openMutation.mutateAsync({ id: map, owner });
+      } catch {
+        if (step)
+          setMapTrail((trail) => trail.filter((other) => other !== step));
+      } finally {
+        dropIntent(map);
+      }
+      // Back past a map the trail button found deleted shows the map before
+      // it as it was left, as Back along the trail does.
+      if (!step && skipped?.from === map && doc().id === map)
+        returnAlong(skipped);
+      // Forward shows the map as Back left it.
+      const left = step && ahead?.ahead;
+      if (left && doc().id === map) {
+        // Branch focus first, then the view inside it, as Back does.
+        if (left.focus && details().has(left.focus)) {
+          focusBranch(left.focus);
+          focusReturn = left.focusReturn ?? focusReturn;
+          focusReturnAnchor = left.focusReturnAnchor ?? focusReturnAnchor;
+        }
+        setLayoutAnchor(left.anchor);
+        restoreView(left.view);
+      }
+    }
+    if (doc().id !== map) {
+      // Turned away, as for an edited placeholder: the address shows what is
+      // open, unless it has moved on again.
+      if (untrack(addressedMap) === map) leaveDeadEntry();
+      return;
+    }
+    // The entry's own trail, while this tab still knows each of its steps.
+    const steps = keys.flatMap((key) => trailSteps.get(key) ?? []);
+    const joined = steps.every(
+      (step, index) => !index || step.from === steps[index - 1].to,
+    );
+    if (
+      steps.length === keys.length &&
+      joined &&
+      (steps.at(-1)?.to ?? map) === map
+    )
+      setMapTrail(steps);
+  }
+  // Where in the tab's history the open map was last shown, to tell Back
+  // from Forward when an entry turns out to name a map that is gone.
+  let shownIndex: number | undefined;
+  // The open map, deleted elsewhere, while Back walks away from it.
+  let leavingDeleted: string | undefined;
+  // The step into an entry Back went on past, its map gone, for the entry
+  // before it to step back along when it names the open map.
+  let skippedStep: MapTrailStep | undefined;
+  createEffect(() => {
+    if (addressedMap() === doc().id && doc().id !== leavingDeleted)
+      shownIndex = historyIndex();
+  });
+  function historyIndex() {
+    return (router.history.location.state as { __TSR_index?: number })
+      .__TSR_index;
+  }
+  // Back or Forward reached an entry whose map can't be opened (deleted, or
+  // out of reach): the move goes on past it, as if it weren't there, rather
+  // than leaving a second entry for the open map. Forward thus stays where
+  // it was. Any other address shows the open map instead.
+  function leaveDeadEntry() {
+    const index = historyIndex();
+    const moved =
+      index !== undefined && shownIndex !== undefined ? index - shownIndex : 0;
+    // Forward returns to the entry shown; Back goes on, past as many gone
+    // entries in a row as there are.
+    if (moved > 0) router.history.go(-moved);
+    else if (moved < 0 && router.history.canGoBack()) router.history.back();
+    else showOpenMap();
+  }
+  // Puts the open map back in the address, in place of the entry there.
+  function showOpenMap() {
+    const id = shownMap();
+    if (id)
+      void navigate({
+        search: (prev) => ({ ...prev, map: id }),
+        replace: true,
+        state: trailState(),
+      });
+  }
+
+  // A step from the open map through its map idea `idea`, as the map is now.
+  function takeStep(
+    idea: string,
+    map: string,
+    key: string = crypto.randomUUID(),
+  ) {
+    const step: MapTrailStep = {
+      key,
+      from: doc().id,
+      name: view().name(),
+      idea,
+      to: map,
+      owner: activeOwner(),
+      toName: mapName(map),
+      view: snapshotView(),
+      focus: focusId(),
+      focusReturn,
+      anchor: layoutAnchor(),
+      focusReturnAnchor,
+    };
+    trailSteps.set(key, step);
+    return step;
+  }
+  async function openLinkedMap(idea = selectedId()) {
+    // A map being made for this idea opens once it is linked, rather than
+    // the one it replaces, or nothing.
+    if (
+      idea &&
+      createMapMutation.isPending &&
+      createMapMutation.variables?.idea === idea
+    )
+      await until(() => !createMapMutation.isPending);
+    const map = idea && view().map(idea);
+    if (!idea || !map || openMutation.isPending) return;
+    // A map just linked is still being read: opening it waits for that
+    // rather than asking to try again.
+    if (map !== doc().id && mapLook(map).kind === "loading") {
+      await until(
+        () => mapLook(map).kind !== "loading" || !mapLooksQuery.isFetching,
+      );
+      if (view().map(idea) !== map || openMutation.isPending) return;
+    }
+    if (!visitable(map)) return;
+    finishWriting();
+    setPeek(undefined);
+    const step = takeStep(idea, map);
+    setMapTrail((trail) => [...trail, step]);
+    intendAddress(map, "push");
+    try {
+      await openMutation.mutateAsync({ id: map, owner: step.owner });
+      track("map_idea_opened");
+    } catch {
+      setMapTrail((trail) => trail.filter((other) => other !== step));
+    } finally {
+      dropIntent(map);
+    }
+  }
+  // The trail's back button. When the entry before this one is where the
+  // step began, it is Back itself, so the trail and history never disagree.
+  function trailBack() {
+    const step = mapTrail().at(-1);
+    if (!step || openMutation.isPending || addressMutation.isPending) return;
+    void (async () => {
+      // Moving through history would only pile up entries for this map.
+      if (await trailGone(step)) return;
+      if (mapTrail().at(-1) !== step) return;
+      if (entryTrail().at(-1) === step.key && router.history.canGoBack())
+        router.history.back();
+      else void backAlongTrail("push");
+    })();
+  }
+  // The notice Back left on passing a deleted map, for the open it goes on to.
+  let passedDeleted:
+    | { names: string[]; message: string; at: number }
+    | undefined;
+  // The map a trail step leads back to was deleted, here or in another tab:
+  // there is no way back along the trail, and it says so.
+  // `history`: reached by Back, which goes on past its entry along the rest
+  // of the trail, so only its step is dropped and the notice only says it
+  // was deleted.
+  async function trailGone(step: MapTrailStep, history = false) {
+    if (!(await step.owner.isDeleted(step.from).catch(() => false)))
+      return false;
+    if (mapTrail().at(-1) === step) {
+      const name = `“${truncate(trailName(step), 40)}”`;
+      if (history) {
+        // Back goes on past it, along the rest of the trail, to an earlier
+        // map, whose open keeps this said.
+        setMapTrail((trail) => trail.slice(0, -1));
+        const recent =
+          passedDeleted && Date.now() - passedDeleted.at < 5000
+            ? passedDeleted.names
+            : [];
+        const names = recent.includes(name) ? recent : [...recent, name];
+        const message =
+          names.length === 1
+            ? `${names[0]} was deleted`
+            : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} were deleted`;
+        passedDeleted = { names, message, at: Date.now() };
+        showNotice({ message });
+        return true;
+      }
+      setMapTrail([]);
+      showNotice({
+        message: `${name} was deleted, so there is no way back to it`,
+      });
+      // The trail's button, which had the keys, is gone.
+      canvas.focus({ preventScroll: true });
+    }
+    return true;
+  }
+  async function backAlongTrail(address: AddressMode) {
+    const step = mapTrail().at(-1);
+    if (!step || openMutation.isPending) return;
+    if (await trailGone(step, address === "none")) return;
+    if (mapTrail().at(-1) !== step || openMutation.isPending) return;
+    // The map being left keeps its view for Forward, with its branch focus
+    // and the view leaving that focus returns to.
+    if (doc().id === step.to)
+      trailSteps.set(step.key, {
+        ...step,
+        ahead: {
+          view: snapshotView(),
+          anchor: layoutAnchor(),
+          focus: focusId(),
+          focusReturn,
+          focusReturnAnchor,
+        },
+      });
+    // The step stays until its map is open, so a failed open can be tried
+    // again; the trail drops it once the map it led to is left.
+    intendAddress(step.from, address);
+    try {
+      await openMutation.mutateAsync({ id: step.from, owner: step.owner });
+    } catch {
+      return;
+    } finally {
+      dropIntent(step.from);
+    }
+    if (doc().id !== step.from) return;
+    returnAlong(step);
+  }
+  // The open map, which `step` left from, shown again as it was left.
+  function returnAlong(step: MapTrailStep) {
+    // A map taken away from elsewhere leaves the idea unselected: keys meant
+    // for the deleted map must not start rewriting it, nor the branch.
+    const unselected = unselectedReturn === step.key;
+    if (unselected) unselectedReturn = undefined;
+    // Branch focus first, then the view inside it as it was left.
+    if (step.focus && details().has(step.focus)) {
+      focusBranch(step.focus);
+      focusReturn = step.focusReturn ?? focusReturn;
+      focusReturnAnchor = step.focusReturnAnchor ?? focusReturnAnchor;
+      // The saved view's offsets belong to the layout as it was anchored.
+      setLayoutAnchor(step.anchor);
+    }
+    restoreView(step.view, false);
+    if (unselected) setSelectedId(undefined);
+    if (!details().has(step.idea)) {
+      showNotice({
+        message: `The idea that opened “${truncate(step.toName, 30)}” is gone`,
+      });
+      return;
+    }
+    revealNode(step.idea);
+    if (!unselected) setSelectedId(step.idea);
+  }
+  // The trail step a deletion elsewhere goes back along.
+  let unselectedReturn: string | undefined;
+  // The name of the map a trail step leads back to, as it is called now.
+  const trailName = (step: MapTrailStep) =>
+    (step.owner === workspace() &&
+      catalog.data?.find((entry) => entry.id === step.from)?.name) ||
+    step.name;
+
+  // Peek: the linked map, view only, floating beside its idea.
+  const [peek, setPeek] = createSignal<{ idea: string; map: string }>();
+  // Where the peeked idea is on screen, from the layout and the view rather
+  // than the idea's element, so the peek follows it through a pan, a zoom, a
+  // resize or a view still easing into place.
+  const peekAnchor = createMemo(() => {
+    const current = peek();
+    const node = current && positionedNodes().get(current.idea);
+    if (!node) return;
+    const origin = viewOrigin();
+    const scale = zoom();
+    const size = canvasSize();
+    const bounds = canvas.getBoundingClientRect();
+    const x =
+      bounds.left + size.width / 2 + left() + scale * (node.x - origin.x);
+    const y =
+      bounds.top + size.height / 2 + top() + scale * (node.y - origin.y);
+    return {
+      left: x,
+      top: y,
+      right: x + scale * node.width,
+      bottom: y + scale * node.height,
+    };
+  });
+  // The peeked map with the looks of the maps its own map ideas stand for,
+  // read together: a second query keyed on this one's data would suspend the
+  // route each time a peek opens. Under "map-looks", so a map renamed or
+  // deleted elsewhere refreshes it like the map ideas behind it.
+  const peekQuery = createQuery(() => {
+    const owner = activeOwner();
+    const map = peek()?.map;
+    return {
+      queryKey: [
+        "map-looks",
+        owner.names.catalog,
+        "peek",
+        map ?? null,
+      ] as const,
+      queryFn: async () => {
+        const stored = map ? await owner.readView(map) : undefined;
+        if (!stored) return null;
+        const ids = [
+          ...new Set(
+            stored.nodes.flatMap((node) => (node.map ? [node.map] : [])),
+          ),
+        ];
+        return { view: stored, looks: await readMapLooks(owner, ids) };
+      },
+      enabled: !!map,
+      staleTime: 0,
+      gcTime: 0,
+      // The map may be changing in another tab.
+      refetchInterval: 10_000,
+      // Loading shows in the peek, not as a suspended route (see keepList).
+      placeholderData: null,
+    };
+  });
+  // The peeked map, if it is the account's, is synced every few seconds
+  // rather than with the cloud's next pass, so it leaves soon after it is
+  // deleted on another device.
+  createQuery(() => {
+    const owner = activeOwner();
+    const map = peek()?.map;
+    return {
+      queryKey: ["peek-sync", owner.names.catalog, map ?? null] as const,
+      queryFn: async () => {
+        if (map && cloud?.repository === owner) await cloud.check(map);
+        return null;
+      },
+      enabled: !!map,
+      staleTime: 0,
+      gcTime: 0,
+      refetchInterval: 5_000,
+      retry: false,
+      placeholderData: null,
+    };
+  });
+  function togglePeek(idea = selectedId()) {
+    const map = idea && view().map(idea);
+    if (!idea || !map || peek()?.idea === idea) {
+      setPeek(undefined);
+      return;
+    }
+    if (!visitable(map)) return;
+    // An idea out of view comes into it, so the peek stands beside it.
+    revealNode(idea);
+    keepInView(idea);
+    setPeek({ idea, map });
+    // On a phone the peek is a sheet along the bottom; the idea moves up
+    // clear of it where there is room.
+    const anchor = peekAnchor();
+    if (anchor && window.innerWidth < PEEK_SHEET_BELOW) {
+      const sheetTop =
+        window.innerHeight - 8 - Math.min(416, 0.65 * window.innerHeight);
+      const over = anchor.bottom + 12 - sheetTop;
+      if (over > 0 && anchor.top - over >= 8)
+        moveView({ left: left(), top: top() - over });
+    }
+    track("map_idea_peeked");
+  }
+  // A peek belongs to its idea and to the map it was opened over.
+  createEffect(() => {
+    const current = peek();
+    // Its map was deleted, here or elsewhere: nothing is left to show.
+    const gone = current && mapLook(current.map).kind === "missing";
+    if (
+      current &&
+      (!positionedNodes().has(current.idea) ||
+        view().map(current.idea) !== current.map ||
+        gone)
+    ) {
+      setPeek(undefined);
+      if (gone)
+        untrack(() =>
+          showNotice({ message: "The map you were peeking into was deleted" }),
+        );
+      // Closed from elsewhere (another tab, undo): the keys go back to the map.
+      if (document.activeElement?.closest(".map-peek"))
+        canvas.focus({ preventScroll: true });
+    }
+  });
+  // Off screen, its idea leaves nothing for the peek to stand beside.
+  createEffect(() => {
+    const anchor = peekAnchor();
+    canvasSize();
+    if (
+      anchor &&
+      (anchor.bottom < 0 ||
+        anchor.right < 0 ||
+        anchor.top > window.innerHeight ||
+        anchor.left > window.innerWidth)
+    )
+      untrack(() => {
+        setPeek(undefined);
+        if (document.activeElement?.closest(".map-peek"))
+          canvas.focus({ preventScroll: true });
+      });
+  });
+  createEffect(
+    on(
+      () => doc().id,
+      () => setPeek(undefined),
+      { defer: true },
+    ),
+  );
+
+  // Linking: the picker chooses the map an idea stands for, or copies one in.
+  const [linking, setLinking] = createSignal<string>();
+  // The map the picker was opened over.
+  let linkingDoc: string | undefined;
+  // Choosing another map for a map idea starts from every map, the linked
+  // one marked, rather than from a new map named like the idea; a link to a
+  // map that isn't here starts from the idea's text, as for a plain idea.
+  const pickerQuery = () => {
+    const idea = linking() ?? "";
+    const map = view().map(idea);
+    return map && mapLook(map).kind !== "missing" ? "" : view().text(idea);
+  };
+  // Plain accessors, not expressions in the props: Solid wraps a conditional
+  // prop in a memo that each read outside a root would leak.
+  // Each opening reads the maps afresh: a read started for an earlier one
+  // would miss a map made since, and offer its name as a new map.
+  const [opening, setOpening] = createSignal(0);
+  const pickerMaps = () =>
+    choicesQuery.isPlaceholderData ? undefined : choicesQuery.data;
+  const choicesQuery = createQuery(() => {
+    const owner = activeOwner();
+    const current = doc().id;
+    return {
+      queryKey: [
+        "map-choices",
+        owner.names.catalog,
+        current,
+        opening(),
+      ] as const,
+      queryFn: () => readMapChoices(owner, current),
+      enabled: !!linking(),
+      staleTime: 0,
+      gcTime: 0,
+      // The picker says it is loading while this stands in (see keepList).
+      placeholderData: [] as LinkMapChoice[],
+    };
+  });
+  async function readMapChoices(
+    owner: ProjectRepository,
+    current: string,
+  ): Promise<LinkMapChoice[]> {
+    const entries = await owner.list();
+    const views = await Promise.all(
+      entries.map(async (entry) => ({
+        entry,
+        view: await owner.readView(entry.id),
+      })),
+    );
+    // How many maps link each map, the open one included.
+    const usedIn = new Map<string, number>();
+    for (const { view: stored } of views)
+      for (const map of new Set(
+        stored?.nodes.flatMap((node) => (node.map ? [node.map] : [])),
+      ))
+        usedIn.set(map, (usedIn.get(map) ?? 0) + 1);
+    return views
+      .filter(({ entry }) => entry.id !== current)
+      .map(({ entry, view: stored }) => ({
+        id: entry.id,
+        name: stored?.name ?? entry.name,
+        shape: stored && mapShape(stored),
+        usedIn: usedIn.get(entry.id) ?? 0,
+        createdAt: entry.createdAt,
+      }));
+  }
+  // The picker opens to link, or to copy a map's ideas.
+  const [pickerMode, setPickerMode] = createSignal<"link" | "copy">("link");
+  function startLinking(idea = selectedId(), mode: "link" | "copy" = "link") {
+    if (!idea) return;
+    finishWriting();
+    setPeek(undefined);
+    setSelectedId(idea);
+    batch(() => {
+      setPickerMode(mode);
+      setOpening((count) => count + 1);
+      linkingDoc = doc().id;
+      setLinking(idea);
+    });
+  }
+  // The name comes from the picker: a map no idea here links yet has no look
+  // read for it, so mapName would only say "the map".
+  // Closes the picker and hands the keys back to the map, whichever way it
+  // closed: the picked row went away with the picker. Returns the idea.
+  // Set when Enter closed the picker, until that key comes up.
+  let enterDown = false;
+  let pickerKeyHeld = false;
+  let pickerClosedAt = Number.NEGATIVE_INFINITY;
+  createEffect(
+    on(
+      () => doc().id,
+      () => {
+        if (!takingMap && !untrack(linking)) return;
+        takingMap = false;
+        takenAt = performance.now();
+      },
+      { defer: true },
+    ),
+  );
+  function finishLinking() {
+    const idea = linking();
+    // The picker reports its close a moment after it closed. By then the
+    // keys may be writing in an idea, which must keep them.
+    if (!idea) return;
+    setLinking(undefined);
+    if (enterDown) {
+      pickerKeyHeld = true;
+      pickerClosedAt = performance.now();
+    }
+    canvas.focus({ preventScroll: true });
+    // The dialog hands focus back as it goes, to a control a map switch may
+    // have taken away: the map keeps the keys then.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        canvas.focus({ preventScroll: true });
+    });
+    return idea;
+  }
+  // The picker belongs to its idea and to the map it was opened over.
+  createEffect(() => {
+    const idea = linking();
+    if (idea && !details().has(idea)) {
+      takenAt = performance.now();
+      untrack(finishLinking);
+      // A map gone from under the picker (deleted, or its account gone)
+      // says so itself.
+      if (untrack(doc).id === linkingDoc && details().size)
+        showNotice({ message: "The idea you were linking was deleted" });
+    }
+  });
+  createEffect(
+    on(
+      () => doc().id,
+      () => {
+        if (!untrack(linking)) return;
+        untrack(finishLinking);
+      },
+      { defer: true },
+    ),
+  );
+  function linkMap(
+    idea: string,
+    map: string,
+    name = mapName(map),
+    { made = false }: { made?: boolean } = {},
+  ) {
+    if (!details().has(idea) || map === doc().id) return;
+    const changed = command((doc) => setNodeMap(doc, idea, map));
+    if (!changed) {
+      showNotice({
+        message: `“${truncate(nodeLabel(idea), 30)}” already stands for “${truncate(name, 30)}”`,
+      });
+      return;
+    }
+    track("map_idea_linked");
+    const label = truncate(nodeLabel(idea), 30);
+    const same =
+      name.trim().toLocaleLowerCase() ===
+      nodeLabel(idea).trim().toLocaleLowerCase();
+    showNotice({
+      message: made
+        ? same
+          ? `Made the map “${label}” and linked it`
+          : `Made the map “${truncate(name, 30)}” for “${label}”`
+        : same
+          ? `“${label}” now stands for the map of that name`
+          : `“${label}” now stands for “${truncate(name, 30)}”`,
+      action: { label: "Undo", run: undo },
+    });
+    // The card grows a drawing; keep all of it in view once it is measured.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (details().has(idea)) keepInView(idea);
+      }),
+    );
+  }
+  function unlinkMap(idea = selectedId()) {
+    if (!idea || !view().map(idea)) return;
+    command((doc) => setNodeMap(doc, idea, null));
+    showNotice({
+      message: `“${truncate(nodeLabel(idea), 40)}” is a plain idea again`,
+      action: { label: "Undo", run: undo },
+    });
+  }
+  // Copies a map's ideas in under an idea: the ideas under its central idea,
+  // then any other central ideas with theirs. A map idea becomes a plain idea
+  // in the same step, whichever map it stood for: the copy takes the link's
+  // place, so Open and Peek never lead to a map other than the one copied.
+  async function copyMapInto(
+    idea: string,
+    map: string,
+    { turn = false }: { turn?: boolean } = {},
+  ) {
+    const owner = activeOwner();
+    const stored = await queryClient.fetchQuery({
+      queryKey: ["map-view", owner.names.catalog, map],
+      queryFn: async () => (await owner.readView(map)) ?? null,
+      staleTime: 0,
+      gcTime: 0,
+    });
+    if (!details().has(idea)) return;
+    // Turning a map idea into a copy twice copies once: the second finds it
+    // no longer stands for that map.
+    if (turn && view().map(idea) !== map) return;
+    if (!stored) {
+      showNotice({ message: "That map can't be read from here." });
+      return;
+    }
+    const [first, ...others] = projectForest(stored);
+    const entries = [...(first?.children ?? []), ...others].map(forestEntry);
+    const linked = view().map(idea);
+    const unlink = linked !== undefined;
+    const name = truncate(stored.name, 30);
+    const linkedLook = linked === undefined ? undefined : mapLook(linked);
+    const replaced =
+      linked === undefined || linked === map
+        ? " in place of the link"
+        : linkedLook?.kind === "ready"
+          ? ` in place of the link to “${truncate(linkedLook.name, 30)}”`
+          : " in place of its link";
+    // The idea stands in for the copied map's central idea: it takes that
+    // idea's note when it has none of its own.
+    const note =
+      turn && first?.note?.trim() && !view().note(idea).trim()
+        ? first.note.slice(0, LIMITS.note)
+        : undefined;
+    const change = (doc: ProjectDocument) => {
+      if (unlink) setNodeMap(doc, idea, null);
+      if (note) setNodeNote(doc, idea, note);
+    };
+    // Nothing to copy changes nothing: a link to it stays a link.
+    if (!entries.length) {
+      showNotice({
+        message: `“${name}” has only its central idea, so there is nothing to copy yet`,
+      });
+      return;
+    }
+    setSelectedId(idea);
+    if (collapsedIds().has(idea)) toggleCollapse(idea);
+    pasteOutline(entries, {
+      parent: idea,
+      change,
+      // A copy comes into view without zooming in on it.
+      zoomIn: false,
+      message: (count) =>
+        `Copied ${count} ${count === 1 ? "idea" : "ideas"} from “${name}”${
+          unlink ? replaced : ""
+        }`,
+    });
+    track("map_idea_copied");
+  }
+  // Every new map still on its way, not only the latest, is known by this.
+  const CREATE_LINKED_KEY = ["project", "create-linked"];
+  const createMapMutation = createMutation(() => ({
+    mutationKey: CREATE_LINKED_KEY,
+    mutationFn: async ({ idea, name }: { idea: string; name: string }) => {
+      const owner = activeOwner();
+      // Where it was asked for: the map, and what the idea linked to then.
+      const from = doc().id;
+      const before = view().map(idea);
+      const clipped = clipName(name.trim()) || "New map";
+      const handle = await owner.create({
+        name: clipped,
+        root: { text: name.slice(0, LIMITS.text) },
+      });
+      const map = handle.id;
+      await handle.close();
+      // Saved to the cloud now, so the account's other devices find it as
+      // soon as they see the link.
+      if (owner === cloud?.repository) cloud.refresh();
+      // Making a map here does not make it the one to open next time, unless
+      // another map was opened meanwhile.
+      if (doc().id === from) await owner.setLatestProject(from).catch(() => {});
+      await queryClient.invalidateQueries({
+        queryKey: catalogKey(owner.names.catalog),
+      });
+      return { idea, map, name: clipped, owner, from, before };
+    },
+    onSuccess: ({ idea, map, name, owner, from, before }) => {
+      // Linked only where it was asked for, and not over a link made since.
+      if (owner !== activeOwner()) return;
+      if (doc().id !== from || !details().has(idea)) {
+        showNotice({ message: `Made the map “${truncate(name, 30)}”` });
+        return;
+      }
+      if (view().map(idea) !== before) {
+        showNotice({
+          message: `Made the map “${truncate(name, 30)}”; “${truncate(nodeLabel(idea), 30)}” was linked elsewhere meanwhile, so it stays as it is`,
+        });
+        return;
+      }
+      linkMap(idea, map, name, { made: true });
+    },
+    onError: (error) =>
+      showNotice({
+        message:
+          error instanceof Error ? error.message : "Could not make that map.",
+      }),
+  }));
 
   // Past the first or last sibling, Up/Down continue to the closest idea above
   // or below on screen, preferring ideas in the same column.
@@ -3550,6 +5034,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     (banner ?? canvas).focus({ preventScroll: true });
   }
 
+  // What tells a map in Open map from others of its name.
+  const openMapDetail = (project: ReturnType<typeof savedProjects>[number]) =>
+    project.id === doc().id
+      ? "Open now"
+      : (twinLabel(project, savedProjects()) ??
+        `Created ${formatDate(project.createdAt)}`);
+
   async function performOpenProject({
     id,
     owner,
@@ -3570,13 +5061,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (state.status === "ready") {
         track("project_opened", { idea_count: details().size });
         setStorageMessage("");
-        showNotice({ message: `Opened “${truncate(state.view.name, 40)}”` });
+        const opened = `Opened “${truncate(state.view.name, 40)}”`;
+        const passed =
+          passedDeleted && Date.now() - passedDeleted.at < 5000
+            ? passedDeleted.message
+            : undefined;
+        passedDeleted = undefined;
+        showNotice({ message: passed ? `${passed}. ${opened}` : opened });
       } else setStorageMessage("Map is still loading.");
     } catch (error) {
       if (!owned(target) || disposed) return;
-      setStorageMessage(
-        error instanceof Error ? error.message : "Could not open this map.",
-      );
+      // A map deleted meanwhile is no storage fault: the notice says so in
+      // the words an address to it gets.
+      if (await target.isDeleted(id).catch(() => false))
+        showNotice({ message: MAP_NOT_HERE });
+      else
+        setStorageMessage(
+          error instanceof Error ? error.message : "Could not open this map.",
+        );
       throw error;
     }
   }
@@ -3584,16 +5086,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Puts a map the user just made on screen. A placeholder edited while it
   // was made is adopted at that commit, and the new map opens with a second
   // one. Returns whether the new map is on screen.
+  // The user made it, so it gets a history entry of its own.
+  // `address`: a map made in place of a deleted one takes its entry.
   async function activateCreated(
     handle: ProjectHandle,
     owner: ProjectRepository,
+    address: AddressMode = "push",
   ) {
-    const committed = await activate(handle, owner);
-    if (!committed || activeHandle === handle) return committed;
-    if (!owned(owner) || disposed) return false;
-    const again = await owner.open(handle.id);
-    await activate(again, owner);
-    return activeHandle === again;
+    intendAddress(handle.id, address);
+    try {
+      const committed = await activate(handle, owner);
+      if (!committed || activeHandle === handle) return committed;
+      if (!owned(owner) || disposed) return false;
+      const again = await owner.open(handle.id);
+      await activate(again, owner);
+      return activeHandle === again;
+    } finally {
+      dropIntent(handle.id);
+    }
   }
 
   async function performCreateNewProject() {
@@ -3631,6 +5141,336 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         error instanceof Error ? error.message : "Could not create a map.",
       );
       throw error;
+    }
+  }
+
+  // Deleting the open map. The dialog asks first, and says how many ideas in
+  // other maps link to it: they show "Map not found" afterwards.
+  const backlinksQuery = createQuery(() => {
+    const owner = activeOwner();
+    const id = doc().id;
+    return {
+      queryKey: ["map-backlinks", owner.names.catalog, id] as const,
+      queryFn: () => countBacklinks(owner, id),
+      enabled: deleteOpen(),
+      staleTime: 0,
+      gcTime: 0,
+      // Counted again while the dialog is open: another tab may link an
+      // idea to it meanwhile, which changes no catalog entry to hear of.
+      refetchInterval: 2000,
+      // Nothing to say while they are counted (see keepList).
+      placeholderData: 0,
+    };
+  });
+  const backlinks = () => backlinksQuery.data ?? 0;
+  // Counted as readMapChoices counts the maps that use each map.
+  async function countBacklinks(owner: ProjectRepository, id: string) {
+    const entries = (await owner.list()).filter((entry) => entry.id !== id);
+    const views = await Promise.all(
+      entries.map((entry) => owner.readView(entry.id)),
+    );
+    let count = 0;
+    for (const stored of views)
+      for (const node of stored?.nodes ?? []) if (node.map === id) count++;
+    return count;
+  }
+  // Whether deleting the open map also deletes a cloud copy, and so its
+  // share link.
+  const deletesCloudCopy = () =>
+    activeOwner().scope.namespace !== ANONYMOUS_NAMESPACE && saving().cloud;
+  const deleteMapMutation = createMutation(() => ({
+    mutationKey: ["project", "delete"],
+    mutationFn: performDeleteMap,
+  }));
+  // The map the open confirmation is about, fixed when it opened: Back or
+  // another tab may put another map on screen meanwhile, which closes it.
+  let deleteTarget: { id: string; owner: ProjectRepository } | undefined;
+  function openDeleteMap() {
+    finishWriting();
+    finishProjectName();
+    deleteTarget = { id: doc().id, owner: activeOwner() };
+    setDeleteOpen(true);
+  }
+  // Dialogs about the open map close when another map takes the screen
+  // (Back, Forward, another tab): left open, they would act on that map
+  // instead, such as sharing a private one.
+  createEffect(
+    on(
+      () => doc().id,
+      (id) => {
+        untrack(() => {
+          if (deleteOpen() && deleteTarget?.id !== id) {
+            deleteTarget = undefined;
+            setDeleteOpen(false);
+          }
+          if (showShare()) setShowShare(false);
+          if (showImage()) setShowImage(false);
+          if (menuOpen()) setMenuOpen(false);
+          // An idea's menu, too: its items would act on the new map.
+          if (contextMenu()) setContextMenu(undefined);
+          // A search belongs to its map; Esc there would bring back the
+          // view of the map it began on.
+          if (searchOpen()) {
+            searchReturn = undefined;
+            batch(() => {
+              setSearchOpen(false);
+              setSearchQuery("");
+            });
+          }
+        });
+      },
+      { defer: true },
+    ),
+  );
+  function closeDeleteMap() {
+    setDeleteOpen(false);
+    canvas.focus({ preventScroll: true });
+  }
+  function confirmDeleteMap() {
+    const target = deleteTarget;
+    deleteTarget = undefined;
+    if (deleteMapMutation.isPending || !target || target.id !== doc().id) {
+      setDeleteOpen(false);
+      return;
+    }
+    // The dialog stays, saying it is deleting, until the delete is recorded
+    // (see performDeleteMap): closing the tab once it is gone loses nothing.
+    deleteMapMutation.mutate({
+      id: target.id,
+      owner: target.owner,
+      name: view().name(),
+    });
+  }
+  // Another tab, or another device, deleted the map open here: this tab
+  // leaves it too.
+  async function leaveIfDeleted(owner: ProjectRepository) {
+    const id = activeHandle?.id;
+    if (!id || handleRepository !== owner || deleteMapMutation.isPending)
+      return;
+    const mark = (await owner.deleted().catch(() => undefined))?.get(id);
+    if (!mark) return;
+    if (activeHandle?.id !== id || deleteMapMutation.isPending) return;
+    deleteMapMutation.mutate({
+      id,
+      owner,
+      name: view().name(),
+      elsewhere: mark.foreign ? "foreign" : mark.elsewhere ? "device" : "tab",
+      kept: mark.kept,
+    });
+  }
+
+  // Deletes a map from this browser and, through the cloud workspace, from
+  // Mindgrab Cloud, which turns off its share link. Another map takes the
+  // screen first, which closes this one: the newest other map, or a new one
+  // when none is left, as on a first visit. `elsewhere`: another tab or
+  // device deleted it, and this one finishes the job for its own copy.
+  // `kept`: the map this device kept of it, with the changes made here that
+  // the cloud never got; it takes the screen, with anything typed since.
+  // A kept copy's name, shortened before its "(kept from this device)",
+  // which says what it is.
+  // Another device saved a different map under this one's id, so this
+  // device's map is now the kept copy, and the cloud's comes down beside it.
+  function sameIdMessage(name: string, kept: string) {
+    return `Another device saved a different “${truncate(name, 24)}” to Mindgrab Cloud. This device's is “${keptLabel(kept)}”.`;
+  }
+  function keptLabel(name: string) {
+    const suffix = " (kept from this device)";
+    return name.endsWith(suffix)
+      ? `${truncate(name.slice(0, -suffix.length), 24)}${suffix}`
+      : truncate(name, 40);
+  }
+
+  async function performDeleteMap({
+    id,
+    owner,
+    name,
+    elsewhere,
+    kept,
+  }: {
+    id: string;
+    owner: ProjectRepository;
+    name: string;
+    elsewhere?: "tab" | "device" | "foreign";
+    kept?: string;
+  }) {
+    // Taken from elsewhere, the map that replaces it holds no Enter typed
+    // for this one. A kept copy goes on with the editing instead.
+    if (elsewhere && !kept) takingMap = true;
+    // A kept copy takes over the editing as it is, idea text or map name
+    // half typed: nothing is closed, so no key lands in the deleted map.
+    if (!kept) {
+      finishWriting();
+      finishProjectName();
+    }
+    if (elsewhere)
+      batch(() => {
+        setDeleteOpen(false);
+        // Its "This map" switches would act on the map that takes its
+        // place, and it would hide the notice saying why.
+        setShowPreferences(false);
+        // A search would select its match in the map that takes its place.
+        searchReturn = undefined;
+        setSearchOpen(false);
+        setSearchQuery("");
+      });
+    const target = repository;
+    const label = truncate(name, 40);
+    let keptName: string | undefined;
+    // Gone back past other deleted maps, whose open says them all.
+    let walkedBack = false;
+    try {
+      // Marked before anything else is awaited, and before the dialog goes,
+      // so a tab closed as soon as it is gone has still deleted the map.
+      if (!elsewhere) {
+        try {
+          await owner.markDeleted(id);
+        } finally {
+          setDeleteOpen(false);
+        }
+      }
+      const claim = (
+        await owner.list({ includeClaims: true, includeDeleted: true })
+      ).find((entry) => entry.id === id)?.claim;
+      // A map opened from a map idea goes back the way it came, as Back
+      // would, also when another tab or device deleted it: the idea it was
+      // opened from is selected again, and the history entry left behind is
+      // the deleted map's, not a second copy of the map that took its place.
+      const step = mapTrail().at(-1);
+      // A map along the trail that is still here: not this one, still open,
+      // nor one marked deleted whose removal a closed tab never finished.
+      const stillHere = async (candidate: MapTrailStep) =>
+        candidate.from !== id &&
+        !(await candidate.owner.isDeleted(candidate.from).catch(() => true)) &&
+        (await candidate.owner.hasProject(candidate.from).catch(() => false));
+      // Changes kept in a new map come first: that map takes the screen.
+      if (!kept && doc().id === id && step && (await stillHere(step))) {
+        const [late, setLate] = createSignal(false);
+        const timer = setTimeout(() => setLate(true), 3000);
+        if (elsewhere) unselectedReturn = step.key;
+        trailBack();
+        await until(() => doc().id !== id || late());
+        clearTimeout(timer);
+      } else if (
+        !kept &&
+        doc().id === id &&
+        step &&
+        entryTrail().at(-1) === step.key &&
+        router.history.canGoBack()
+      ) {
+        // The map it came from went too: Back goes on past that one as well,
+        // to the latest map along the trail still here, saying each deleted.
+        const trail = mapTrail();
+        let earlier: MapTrailStep | undefined;
+        for (const candidate of trail.slice(0, -1).reverse())
+          if (await stillHere(candidate)) {
+            earlier = candidate;
+            break;
+          }
+        if (earlier && doc().id === id) {
+          const [late, setLate] = createSignal(false);
+          const timer = setTimeout(() => setLate(true), 3000);
+          if (elsewhere) unselectedReturn = earlier.key;
+          const deleted = `“${label}”`;
+          passedDeleted = {
+            names: [deleted],
+            message: `${deleted} was deleted`,
+            at: Date.now(),
+          };
+          walkedBack = true;
+          leavingDeleted = id;
+          try {
+            router.history.back();
+            await until(() => doc().id !== id || late());
+          } finally {
+            leavingDeleted = undefined;
+            clearTimeout(timer);
+          }
+        }
+      }
+      if (kept && doc().id === id) {
+        const handle = await owner.open(kept).catch(() => undefined);
+        keptName = handle && projectName(handle.doc);
+        // The copy holds this map's history under the same idea ids, so the
+        // view, the selection and an open editor carry over, and what was
+        // typed since the copy was made comes with it.
+        if (handle)
+          await activate(handle, owner, {
+            keepView: true,
+            merge: () => doc().snapshot(),
+          });
+      }
+      if (kept && doc().id === id) {
+        finishWriting();
+        finishProjectName();
+      }
+      // One tab at a time finds the map to show instead, so tabs that all
+      // had the only map open share the one new map the first makes.
+      const replace = async () => {
+        if (doc().id !== id) return;
+        const others = (await target.list())
+          .filter((entry) => entry.id !== id)
+          .sort(newestFirst)
+          .map((entry) => entry.id);
+        const handle = await openFirstReadable(target, others).catch(
+          () => undefined,
+        );
+        if (handle) await activate(handle, target);
+        else {
+          const created = await target.create({
+            name: generateProjectName([]),
+            root: { text: "New idea" },
+          });
+          if (await activateCreated(created, target, "replace"))
+            selectFirstIdea();
+        }
+      };
+      await (globalThis.navigator?.locks
+        ? navigator.locks.request(
+            `${target.names.catalog}/replace-deleted`,
+            replace,
+          )
+        : replace());
+      if (!owned(owner) || disposed) return;
+      // Still on screen: another map did not open, so nothing is deleted.
+      if (doc().id === id) {
+        if (!elsewhere) await owner.unmarkDeleted(id).catch(() => {});
+        throw new Error(`Could not delete “${label}”.`);
+      }
+      await owner.remove(id);
+      // An anonymous map's copy in the account goes with it.
+      if (claim && owner !== target && claim.ownerId === activeUserId)
+        await target.remove(claim.targetId);
+    } catch (error) {
+      if (!owned(owner) || disposed) return;
+      setStorageMessage(
+        error instanceof Error ? error.message : `Could not delete “${label}”.`,
+      );
+      throw error;
+    } finally {
+      // Only the switch this delete made counts as taken.
+      takingMap = false;
+    }
+    if (!walkedBack || doc().id === id)
+      showNotice({
+        message:
+          elsewhere === "foreign" && keptName
+            ? sameIdMessage(name, keptName)
+            : elsewhere === "device" || elsewhere === "foreign"
+              ? keptName
+                ? `“${truncate(name, 24)}” was deleted on another device. Your changes are in a copy, “${keptLabel(keptName)}”.`
+                : `“${label}” was deleted on another device`
+              : elsewhere
+                ? `“${label}” was deleted in another tab`
+                : `Deleted “${label}”`,
+      });
+    if (elsewhere || owner.scope.namespace === ANONYMOUS_NAMESPACE) return;
+    try {
+      await cloud?.deleteCloudCopies();
+    } catch {
+      if (owned(owner) && !disposed)
+        showNotice({
+          message: `Deleted “${label}” here. It leaves Mindgrab Cloud once the cloud can be reached.`,
+        });
     }
   }
 
@@ -3771,9 +5611,21 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   }
 
   function load(id: string) {
+    // The open map is already here: choosing it only closes the menu.
+    if (id === doc().id) return;
     const source = anonymousRepo();
     const anonymous = source && !catalog.data?.some((map) => map.id === id);
-    openMutation.mutate({ id, owner: anonymous ? source : repository });
+    intendAddress(id, "push");
+    openedOffTrail = id;
+    openMutation.mutate(
+      { id, owner: anonymous ? source : repository },
+      {
+        onSettled: () => {
+          dropIntent(id);
+          if (openedOffTrail === id) openedOffTrail = undefined;
+        },
+      },
+    );
   }
 
   async function performExportCurrentProject() {
@@ -3788,7 +5640,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         ...(mapAnchor() && { anchor: mapAnchor() }),
       });
       await writeProjectFile(name, json);
-      showNotice({ message: `Exported “${truncate(name, 40)}”` });
+      // A backup holds one map: the maps its ideas stand for need their own
+      // to keep those links working elsewhere.
+      // Maps already gone have nothing left to back up.
+      const linked = [...new Set(view().maps())].filter(
+        (map) => mapLook(map).kind !== "missing",
+      ).length;
+      showNotice({
+        message: linked
+          ? `Exported “${truncate(name, 30)}”. Back up its ${linked === 1 ? "linked map" : `${linked} linked maps`} too, to keep the links.`
+          : `Exported “${truncate(name, 40)}”`,
+      });
       track("project_exported", { format: "json", idea_count: details().size });
     } catch (error) {
       if (!(error instanceof DOMException && error.name === "AbortError")) {
@@ -3798,6 +5660,51 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         throw error;
       }
     }
+  }
+
+  // The id an imported map keeps, so links to it from other imported maps
+  // still lead to it: its backup's, while no map here has it. An account's
+  // map registers it in the cloud first, as a claimed copy does, so an id
+  // another account owns, or one the account's cloud has for another map
+  // not on this device, gives way to a fresh one, as does the id of a map
+  // the account deleted. `release` gives a registration back when the map
+  // ends up under another id after all. `ours`: the id is one of the
+  // account's maps, kept on another device, which links to it still mean.
+  async function importId(
+    owner: ProjectRepository,
+    id: string | undefined,
+  ): Promise<{ id?: string; release?: () => Promise<void>; ours?: boolean }> {
+    if (!id || (await owner.hasProject(id))) return {};
+    if (owner.scope.namespace === ANONYMOUS_NAMESPACE) return { id };
+    const ownerId = activeUserId;
+    if (!ownerId || owner.scope.namespace !== accountNamespace(ownerId))
+      return {};
+    const levels = await owner.preferences.levels(id);
+    // The account keeps this map out of the cloud on another device.
+    if (levels.map.saveInCloud === false) return { ours: true };
+    // A map kept out of the cloud must not register, so it can't be checked.
+    if (!savingOf(resolvePreferences(levels)).cloud) return {};
+    const api = new LoroApi(undefined, undefined, ownerId, queryClient);
+    const signal = AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS);
+    try {
+      const listed = await api.list(signal);
+      if (listed.some((project) => project.projectId === id))
+        return { ours: true };
+      await api.register(id, signal, { fresh: true });
+    } catch {
+      return {};
+    }
+    return {
+      id,
+      // Only borrowed: the id may still take a map, such as another device's
+      // that registered it meanwhile.
+      release: () =>
+        api
+          .remove(id, AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS), {
+            keptOut: true,
+          })
+          .catch(() => {}),
+    };
   }
 
   async function performImportProjectFromFile() {
@@ -3812,14 +5719,58 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         );
       const imported = parseProjectFile(await file.text());
       if (owner !== repository || disposed) return;
-      const { content, preferences } = prepareProjectImport(imported);
+      const { content, preferences, id } = prepareProjectImport(imported);
       await activeHandle?.flush();
       if (owner !== repository || disposed) return;
       if (!activeHandle && doc().version() !== draftVersion) {
         await adoptDraft(owner);
         if (owner !== repository || disposed) return;
       }
-      const handle = await owner.importContent(content);
+      // A backup of a map that is here imports as a copy, whose links
+      // still lead where the map's do.
+      const here = !!id && (await importedHere(owner, id));
+      const kept = await importId(owner, id);
+      if (owner !== repository || disposed) {
+        await kept.release?.();
+        return;
+      }
+      // Its links follow the maps imported earlier under new ids.
+      const handle = await owner
+        .importContent(
+          relinkContent(content, await importReroutes(owner)),
+          kept.id,
+        )
+        .catch(async (error: unknown) => {
+          await kept.release?.();
+          throw error;
+        });
+      // A map that took its registered id records it; one that could not
+      // gives it back, unless another tab's import took it meanwhile.
+      // Unrecorded, its sync registers it again, harmlessly.
+      if (kept.release && kept.id) {
+        if (handle.id !== kept.id) {
+          if (!(await owner.hasProject(kept.id))) await kept.release();
+        } else
+          await owner
+            .markCloudAttempted(handle.id)
+            .then(() => owner.markRegistered(handle.id))
+            .catch(() => {});
+      }
+      // Its id was taken by another account, or by a map the account
+      // deleted, so it took a fresh one: links to the old one, from the maps
+      // here and those imported later, lead to it. Not when the account still
+      // has that map on another device: the links there lead to it.
+      if (
+        id &&
+        !here &&
+        !kept.ours &&
+        handle.id !== id &&
+        !(await owner.hasProject(id))
+      )
+        await owner
+          .markImportedAs(id, handle.id)
+          .then(async () => relinkImported(owner, await importReroutes(owner)))
+          .catch(() => {});
       if (owner !== repository || disposed) {
         await handle.close();
         return;
@@ -3853,7 +5804,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (!(await activateCreated(handle, owner))) return;
       if (owner !== repository || disposed) return;
       await owner.setLatestProject(handle.id).catch(() => {});
-      showNotice({ message: `Imported “${truncate(content.name, 40)}”` });
+      // A map still here is imported beside it, as a copy.
+      showNotice({
+        message:
+          here && id && handle.id !== id
+            ? `Imported “${truncate(content.name, 40)}” as a copy, beside the one you have`
+            : `Imported “${truncate(content.name, 40)}”`,
+      });
       track("project_imported", {
         idea_count: details().size,
         file_kb: Math.ceil(file.size / 1024),
@@ -4025,9 +5982,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
 
     const menuWidth = 208;
     const menuHeight = nodeId
-      ? details().get(nodeId)?.descendants
-        ? 144
-        : 104
+      ? (details().get(nodeId)?.descendants ? 144 : 104) +
+        (view().map(nodeId) ? 200 : 0)
       : 56;
     setContextMenu({
       x: Math.max(8, Math.min(clientX, window.innerWidth - menuWidth - 8)),
@@ -4096,6 +6052,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
 
   const nodeLabel = (id: string) =>
     truncate(view().text(id).trim() || "New idea", 32);
+  // What a screen reader hears as the arrow keys move the selection: focus
+  // stays on the canvas, so the selected idea is said here.
+  // That an idea is a map idea, said after its text.
+  const ideaCue = (id: string, text = view().text(id).trim() || "New idea") => {
+    const map = view().map(id);
+    const look = map && mapLook(map);
+    return look ? mapIdeaCue(look, text) : "";
+  };
+  const selectionStatus = () => {
+    const id = selectedId();
+    if (!id || writing() || !details().has(id)) return "";
+    const text = truncate(view().text(id).trim() || "New idea", 80);
+    return `${text}${ideaCue(id, text)}, selected`;
+  };
   const childrenOf = (parent: string | undefined) =>
     parent ? (findNode(forest(), parent)?.next ?? []) : forest();
   // Manual offsets are relative to the old surroundings, so a branch that
@@ -4537,6 +6507,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))
         contextKeyAt = performance.now();
       if (overlayOpen()) return;
+      // The Enter that chose in the map picker, held or pressed again at
+      // once, is not a new idea on the map behind it. Ctrl/Cmd+Enter makes
+      // no idea, so a quick one opens the map just linked.
+      if (
+        e.key === "Enter" &&
+        (e.repeat || !(e.ctrlKey || e.metaKey)) &&
+        (pickerKeyHeld ||
+          performance.now() - pickerClosedAt < 400 ||
+          performance.now() - takenAt < 1500)
+      ) {
+        e.preventDefault();
+        return;
+      }
       if (
         e.isComposing ||
         writing() ||
@@ -4546,6 +6529,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       // An open menu owns the keyboard; its own Esc handling closes it.
       if (contextMenu() || menuOpen() || inOpenMenu(e.target)) return;
+      // Letters typed for a map taken from under the keys don't start
+      // rewriting an idea in the one that replaced it.
+      if (
+        performance.now() - takenAt < 1500 &&
+        e.key.length === 1 &&
+        !(e.ctrlKey || e.metaKey || e.altKey)
+      ) {
+        e.preventDefault();
+        return;
+      }
       // While search is open the map ignores every key but Esc, which closes
       // it from anywhere.
       if (searchOpen()) {
@@ -4559,6 +6552,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (e.key === "Escape") {
         e.preventDefault();
         if (pointer) cancelPointer();
+        else if (peek()) setPeek(undefined);
         else if (allSelected()) setAllSelected(false);
         else if (multiSelected()) setRunAnchor(undefined);
         else if (selectedId()) {
@@ -4615,6 +6609,31 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (option && matchesLetter(e, "n")) {
         e.preventDefault();
         toggleNotes();
+        return;
+      }
+      if (option && matchesLetter(e, "p") && selectedMap()) {
+        e.preventDefault();
+        togglePeek();
+        return;
+      }
+      if (option && matchesLetter(e, "l") && selectedId()) {
+        e.preventDefault();
+        startLinking();
+        return;
+      }
+      // Mod+Enter opens the map a map idea stands for.
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key === "Enter" &&
+        // A first map still being made for this idea counts: opening waits.
+        (selectedMap() ||
+          (createMapMutation.isPending &&
+            createMapMutation.variables?.idea === selectedId()))
+      ) {
+        e.preventDefault();
+        void openLinkedMap();
         return;
       }
       // Physical keys keep view shortcuts working on every keyboard layout.
@@ -4898,6 +6917,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     };
     makeEventListener(window, "keydown", shortcuts);
     makeEventListener(window, "keydown", keydown);
+    makeEventListener(
+      window,
+      "keydown",
+      (e) => {
+        if (e.key === "Enter") enterDown = true;
+      },
+      { capture: true },
+    );
+    makeEventListener(window, "keyup", (e) => {
+      if (e.key === "Enter") enterDown = false;
+      pickerKeyHeld = false;
+    });
     // Ctrl/Cmd+A selects every idea on the map. In text fields and while an
     // idea is edited it keeps selecting text.
     const selectAllShortcut = (e: KeyboardEvent) => {
@@ -5000,6 +7031,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     };
     const touchDown = (e: PointerEvent) => {
       if (e.pointerType !== "touch") return;
+      // A peek pans and pinches its own map.
+      if (e.target instanceof Element && e.target.closest(".map-peek")) return;
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (touches.size === 2) {
         cancelPointer();
@@ -5038,19 +7071,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     queueMicrotask(() => {
       const element = contextMenuElement;
       if (!element) return;
-      // Keep the whole menu on screen whatever its length.
+      // Keep the whole menu on screen whatever its length. A menu taller
+      // than the window scrolls, and stops moving once at the top: moving it
+      // again would run this again, forever.
       const bounds = element.getBoundingClientRect();
       const shiftY = Math.min(0, window.innerHeight - 8 - bounds.bottom);
       const shiftX = Math.min(0, window.innerWidth - 8 - bounds.right);
-      if (shiftY || shiftX)
-        setContextMenu(
-          (menu) =>
-            menu && {
-              ...menu,
-              x: Math.max(8, menu.x + shiftX),
-              y: Math.max(menu.above ? bounds.height + 8 : 8, menu.y + shiftY),
-            },
-        );
+      const x = Math.max(8, menu.x + shiftX);
+      const y = Math.max(menu.above ? bounds.height + 8 : 8, menu.y + shiftY);
+      if (x !== menu.x || y !== menu.y)
+        setContextMenu((menu) => menu && { ...menu, x, y });
       // A menu the pointer opened takes the focus itself: the arrow keys
       // start from there, and no ring marks an item nobody pointed at.
       const first = menu.keyboard
@@ -5108,6 +7138,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       }}
     />
   );
+  // Closes the list of maps and hands focus to its Open map toggle, found
+  // before the list leaves the menu.
+  function closeSavedProjects(list: HTMLElement) {
+    const toggle = list.parentElement?.querySelector(
+      '[aria-controls="saved-projects"]',
+    );
+    setShowLoad(false);
+    if (toggle instanceof HTMLElement) toggle.focus();
+  }
   const OpenMapItems = () => (
     <>
       <button
@@ -5117,6 +7156,30 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         aria-expanded={showLoad()}
         aria-controls="saved-projects"
         {...press(() => (showLoad() ? setShowLoad(false) : void openLoad()))}
+        // Right opens the list of maps and goes into it (its filter, when it
+        // has one), and Left closes it, as for a submenu.
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight" && !showLoad()) {
+            e.preventDefault();
+            const menu = e.currentTarget.parentElement;
+            if (loadMutation.isPending) return;
+            loadMutation
+              .mutateAsync()
+              .then(() =>
+                requestAnimationFrame(() =>
+                  menu
+                    ?.querySelector<HTMLElement>(
+                      '[aria-label="Filter maps"], #saved-projects button',
+                    )
+                    ?.focus(),
+                ),
+              )
+              .catch(() => {});
+          } else if (e.key === "ArrowLeft" && showLoad()) {
+            e.preventDefault();
+            setShowLoad(false);
+          }
+        }}
       >
         Open map
         <ChevronRightIcon
@@ -5124,19 +7187,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         />
       </button>
       <Show when={showLoad()}>
-        <Show when={savedProjects().length > 6}>
+        <Show
+          when={savedProjects().length > 6 || mapFilter() || filterHasKeys()}
+        >
           <input
             type="search"
             aria-label="Filter maps"
+            onFocus={() => setFilterHasKeys(true)}
+            onBlur={() => setFilterHasKeys(false)}
             placeholder="Filter maps"
             class="search-field mx-1 mb-1 rounded-md bg-stone-100 px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={mapFilter()}
             onInput={(e) => setMapFilter(e.currentTarget.value)}
-            // Escape clears, then closes; arrow keys stay in the field.
+            // Escape clears, then goes back up to Open map, as from a map
+            // in the list; Down goes into the list.
             ref={(el) =>
               closeOnEscape(el, () => {
                 if (mapFilter()) setMapFilter("");
-                else closeProjectMenu();
+                else closeSavedProjects(el);
               })
             }
             onKeyDown={(e) => {
@@ -5144,6 +7212,27 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               // the window, which keeps Mod+S from the browser and runs F6.
               if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key))
                 e.stopPropagation();
+              if (e.key === "ArrowDown") {
+                const row =
+                  e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                    "#saved-projects button",
+                  );
+                if (row) {
+                  e.preventDefault();
+                  row.focus();
+                }
+              }
+              // Up goes back to Open map, which keeps the list open.
+              if (e.key === "ArrowUp") {
+                const toggle =
+                  e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                    '[aria-controls="saved-projects"]',
+                  );
+                if (toggle) {
+                  e.preventDefault();
+                  toggle.focus();
+                }
+              }
               // Enter opens the first match, but only of a typed filter: the
               // unfiltered list starts with whichever map is newest.
               const first = listedProjects()[0];
@@ -5158,6 +7247,57 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         <ul
           id="saved-projects"
           aria-label="Saved maps"
+          // Left or Escape from a map goes back up to Open map, as out of a
+          // submenu; the menu stays open.
+          ref={(el) => closeOnEscape(el, () => closeSavedProjects(el))}
+          onFocusIn={(e) => {
+            const id = (e.target as HTMLElement).dataset.mapId;
+            if (!id) return;
+            focusedMapRow = id;
+            focusedMapIndex = [
+              ...e.currentTarget.querySelectorAll("button[data-map-id]"),
+            ].indexOf(e.target as Element);
+          }}
+          onFocusOut={(e) => {
+            // Left for another control; a row redrawn under the keys loses
+            // focus to nothing, and takes it back.
+            if (e.relatedTarget) focusedMapRow = undefined;
+          }}
+          onKeyDown={(e) => {
+            // Up from the first map goes back to the filter above it.
+            if (e.key === "ArrowUp") {
+              const filter =
+                e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                  '[aria-label="Filter maps"]',
+                );
+              if (
+                filter &&
+                e.target ===
+                  e.currentTarget.querySelector("button[data-map-id]")
+              ) {
+                e.preventDefault();
+                e.stopPropagation();
+                filter.focus();
+              }
+              return;
+            }
+            // Home and End stay within the maps.
+            if (e.key === "Home" || e.key === "End") {
+              const rows = e.currentTarget.querySelectorAll<HTMLElement>(
+                "button[data-map-id]",
+              );
+              const row = e.key === "Home" ? rows[0] : rows[rows.length - 1];
+              if (!row) return;
+              e.preventDefault();
+              e.stopPropagation();
+              row.focus();
+              return;
+            }
+            if (e.key !== "ArrowLeft") return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeSavedProjects(e.currentTarget);
+          }}
           class="mx-1 mb-1 max-h-60 overflow-y-auto rounded-lg bg-stone-50 p-1 text-sm"
         >
           <For
@@ -5174,8 +7314,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   type="button"
                   role={itemRole()}
                   class="menu-item"
-                  aria-label={`${project.name} · ${project.id.slice(0, 8)}`}
+                  aria-label={`${project.name} · ${openMapDetail(project)} · ${project.id.slice(0, 8)}`}
                   aria-current={project.id === doc().id ? "true" : undefined}
+                  data-map-id={project.id}
                   {...press(() => {
                     setMenuOpen(false);
                     load(project.id);
@@ -5184,9 +7325,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   <span class="min-w-0 flex-1">
                     <span class="block truncate">{project.name}</span>
                     <span class="block text-[11px] font-normal text-stone-500">
-                      {project.id === doc().id
-                        ? "Open now"
-                        : `Created ${formatDate(project.createdAt)}`}
+                      {openMapDetail(project)}
                     </span>
                   </span>
                 </button>
@@ -5276,10 +7415,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         open={showShare()}
         onClose={() => setShowShare(false)}
         projectId={doc().id}
-        ownerId={
-          account().status === "authenticated" ? account().user?.id : undefined
-        }
+        ownerId={signedInId()}
         cloud={saving().cloud}
+        // Maps this one links that still exist; a viewer sees the unshared
+        // ones as private.
+        linkedMaps={view()
+          .maps()
+          .flatMap((id) => {
+            const look = mapLook(id);
+            const entry = catalog.data?.find((map) => map.id === id);
+            return look.kind === "ready"
+              ? [{ id, name: look.name, cloud: entry?.saving?.cloud }]
+              : [];
+          })}
         onOpenPreferences={() => {
           returnToShare = true;
           setShowShare(false);
@@ -5293,6 +7441,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       <div class="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 sm:z-40">
         <span role="status" class="sr-only">
           {saveDot().label}
+        </span>
+        <span role="status" class="sr-only" data-selection-status>
+          {selectionStatus()}
         </span>
         <Show
           when={!isPhone()}
@@ -5443,9 +7594,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   setMenuOpen(false);
                   exportCurrentProject();
                 })}
-                aria-label="Export JSON"
+                aria-label="Export backup"
               >
-                JSON
+                {/* Named for what it is for: Import backup reads it back. */}
+                Backup
                 <span class="menu-hint">.json</span>
               </button>
               <button
@@ -5490,6 +7642,19 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 })}
               >
                 Preferences
+              </button>
+              <div class="menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                class="menu-item"
+                aria-haspopup="dialog"
+                {...press(() => {
+                  setMenuOpen(false);
+                  openDeleteMap();
+                })}
+              >
+                Delete map…
               </button>
             </fieldset>
           </div>
@@ -5647,8 +7812,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 aria-label="Search ideas"
                 aria-controls="search-results"
                 aria-activedescendant={
-                  searchResults()[searchIndex()]
-                    ? `search-result-${searchIndex()}`
+                  searchResults()[searchShown()]
+                    ? `search-result-${searchShown()}`
                     : undefined
                 }
                 placeholder={
@@ -5660,21 +7825,23 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   batch(() => {
                     setSearchQuery(e.currentTarget.value);
                     setSearchIndex(0);
+                    setSearchHeld(undefined);
                   });
                 }}
                 onKeyDown={(e) => {
                   const count = searchResults().length;
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    closeSearch(count > 0);
+                    keepSearchResult();
                   } else if (
                     count &&
                     (e.key === "ArrowDown" || e.key === "ArrowUp")
                   ) {
                     e.preventDefault();
-                    setSearchIndex(
-                      (index) =>
-                        (index + (e.key === "ArrowDown" ? 1 : -1) + count) %
+                    highlightSearch(
+                      (searchShown() +
+                        (e.key === "ArrowDown" ? 1 : -1) +
+                        count) %
                         count,
                     );
                   }
@@ -5710,21 +7877,30 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       id={`search-result-${index()}`}
                       role="option"
                       tabIndex={-1}
-                      aria-selected={index() === searchIndex()}
+                      aria-selected={index() === searchShown()}
                       class="search-result"
-                      onPointerEnter={() => setSearchIndex(index())}
+                      onPointerEnter={() => highlightSearch(index())}
                       {...press(() => {
-                        setSearchIndex(index());
-                        closeSearch(true);
+                        highlightSearch(index());
+                        keepSearchResult(index());
                       })}
                     >
                       <span class="block truncate text-sm text-stone-800">
-                        {result.text.slice(0, result.match[0])}
-                        <mark>
-                          {result.text.slice(result.match[0], result.match[1])}
-                        </mark>
-                        {result.text.slice(result.match[1])}
+                        <Marked
+                          text={result.text || "New idea"}
+                          match={result.match}
+                        />
                       </span>
+                      <Show when={result.map}>
+                        {(map) => (
+                          <span class="flex items-center gap-1 text-xs text-stone-500">
+                            <LinkIcon class="size-3 shrink-0" />
+                            <span class="min-w-0 truncate">
+                              <Marked text={map().name} match={map().match} />
+                            </span>
+                          </span>
+                        )}
+                      </Show>
                       <Show when={result.path.length}>
                         <span class="block truncate text-xs text-stone-500">
                           {/* The nearest parents matter most; earlier ones collapse. */}
@@ -5788,6 +7964,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               <Outline
                 roots={scopeForest()}
                 text={(id) => view().text(id)}
+                cue={(id) => ideaCue(id)}
                 selectedId={selectedId()}
                 collapsed={collapsedIds()}
                 onSelect={(id, via) => {
@@ -5907,6 +8084,47 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             </For>
           </nav>
         </Show>
+        {/* Branch focus has its own way back; leaving it shows this one. */}
+        <Show when={!focusId() && mapTrail().at(-1)}>
+          {(step) => (
+            <nav
+              data-no-pan
+              data-toolbar
+              aria-label="Map trail"
+              class="map-toolbar pointer-events-auto flex max-w-full items-center gap-0.5 text-sm cursor-default"
+            >
+              <button
+                type="button"
+                class="map-control flex h-9 min-w-0 items-center gap-1.5 max-sm:h-10"
+                // Beside a long current name, it keeps its own (up to about
+                // half the screen) rather than shrinking to its arrow. Half
+                // of the trail itself, which is only as wide as its names,
+                // would cut a name longer than the current one.
+                classList={{ "shrink-0 max-w-[55vw]": isPhone() }}
+                title={`Back to “${trailName(step())}”, where this map was opened from`}
+                disabled={openMutation.isPending}
+                {...press(trailBack)}
+              >
+                <ArrowLeftIcon class="size-4 shrink-0" />
+                <span class="max-w-56 truncate">{trailName(step())}</span>
+              </button>
+              {/* A phone's toolbar has no map name: the trail says where
+                  you are as well as where you came from. */}
+              <Show when={isPhone()}>
+                <span aria-hidden="true" class="text-stone-400">
+                  /
+                </span>
+                <span
+                  aria-current="page"
+                  class="min-w-0 truncate px-1.5 font-semibold"
+                  title={view().name()}
+                >
+                  {view().name()}
+                </span>
+              </Show>
+            </nav>
+          )}
+        </Show>
         <Show when={returnView()}>
           <nav
             data-no-pan
@@ -5916,7 +8134,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           >
             <button
               type="button"
-              class="map-control flex h-9 min-w-0 items-center gap-1.5"
+              class="map-control flex h-9 min-w-0 items-center gap-1.5 max-sm:h-10"
               title="Restore the view and folds from before the search"
               {...press(() => {
                 const back = returnView();
@@ -5949,18 +8167,22 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       >
         <Show when={notice()}>
           {(current) => (
+            // Only its button takes the pointer: a press on the words goes
+            // through to the map, so a notice over an idea never blocks it.
             <div
               role="status"
-              data-no-pan
               data-toolbar
-              class="notice pointer-events-auto flex min-w-0 items-center gap-3 cursor-default"
+              class="notice pointer-events-none flex min-w-0 items-center gap-3 cursor-default"
             >
-              <span class="min-w-0 truncate">{current().message}</span>
+              {/* Up to four lines on a narrow screen rather than one cut
+                  short: the end of a notice often says what to do. */}
+              <span class="min-w-0 line-clamp-4">{current().message}</span>
               <Show when={current().action}>
                 {(action) => (
                   <button
                     type="button"
-                    class="notice-action"
+                    data-no-pan
+                    class="notice-action pointer-events-auto"
                     {...press(() => {
                       setNotice(undefined);
                       const undoing = action().run === undo;
@@ -6055,6 +8277,34 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 style={selectedLook().style}
               />
             </button>
+            <Show when={selectedMap()}>
+              {(map) => (
+                <>
+                  <button
+                    type="button"
+                    class="tool-button"
+                    title={`${mapLook(map()).kind === "ready" ? `Open “${mapName(map())}”` : "Open map"} (${MOD_LABEL}Enter)`}
+                    disabled={!canVisit(map())}
+                    {...press(() => void openLinkedMap())}
+                  >
+                    <OpenMapIcon />
+                    <span class="max-sm:sr-only">Open map</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="tool-button"
+                    title="Peek inside, view only"
+                    aria-pressed={peek()?.idea === selectedId()}
+                    disabled={!canVisit(map())}
+                    {...press(() => togglePeek())}
+                  >
+                    <EyeIcon />
+                    <span class="max-sm:sr-only">Peek</span>
+                  </button>
+                  <span class="toolbar-divider" />
+                </>
+              )}
+            </Show>
             <Show when={selectedId()}>
               <button
                 type="button"
@@ -6183,6 +8433,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 note={!!view().note(id).trim()}
                 descendants={details().get(id)?.descendants ?? 0}
                 collapsed={collapsedIds().has(id)}
+                map={(() => {
+                  const map = view().map(id);
+                  return map ? mapLook(map) : undefined;
+                })()}
                 onToggleCollapse={() => {
                   select(id);
                   toggleCollapse(id);
@@ -6282,6 +8536,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                       note={!!view().note(id).trim()}
                       descendants={details().get(id)?.descendants ?? 0}
                       collapsed={collapsedIds().has(id)}
+                      map={(() => {
+                        const map = view().map(id);
+                        return map ? mapLook(map) : undefined;
+                      })()}
                       onToggleCollapse={() => {}}
                       onSize={() => {}}
                       onSelect={() => {}}
@@ -6332,6 +8590,70 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           </button>
         </div>
       </Show>
+      <LinkMapPicker
+        open={!!linking()}
+        initialQuery={pickerQuery()}
+        initialMode={pickerMode()}
+        maps={pickerMaps()}
+        current={view().map(linking() ?? "")}
+        openName={view().name()}
+        onLink={(map, name) => {
+          const idea = finishLinking();
+          if (idea) linkMap(idea, map, name);
+        }}
+        onCopy={(map) => {
+          const idea = finishLinking();
+          if (idea) void copyMapInto(idea, map);
+        }}
+        onCreate={(name) => {
+          const idea = finishLinking();
+          // Another idea's new map may still be on its way; this one is
+          // made too. The same idea's is not made twice.
+          if (!idea || !details().has(idea)) return;
+          const making = queryClient
+            .getMutationCache()
+            .findAll({ mutationKey: CREATE_LINKED_KEY, status: "pending" })
+            .some(
+              (mutation) =>
+                (mutation.state.variables as { idea?: string } | undefined)
+                  ?.idea === idea,
+            );
+          if (making)
+            showNotice({
+              message: `A new map for “${truncate(nodeLabel(idea), 30)}” is still being made`,
+            });
+          else createMapMutation.mutate({ idea, name });
+        }}
+        onClose={finishLinking}
+      />
+      <Show when={peek()}>
+        {(current) => (
+          <MapPeek
+            name={mapName(current().map)}
+            view={peekQuery.data?.view}
+            unavailable={
+              peekQuery.isError ||
+              (!peekQuery.isPlaceholderData && peekQuery.data === null)
+            }
+            anchor={peekAnchor() ?? { left: 0, top: 0, right: 0, bottom: 0 }}
+            linkStyle={preferences().linkStyle}
+            trigger={() =>
+              document.querySelector<HTMLElement>(
+                'button[aria-pressed][title="Peek inside, view only"]',
+              )
+            }
+            mapLook={(map) =>
+              peekQuery.data?.looks.get(map) ?? { kind: "loading" }
+            }
+            returnFocus={() => canvas}
+            onOpen={() => void openLinkedMap(current().idea)}
+            onClose={() => {
+              setPeek(undefined);
+              canvas.focus({ preventScroll: true });
+            }}
+          />
+        )}
+      </Show>
       <Show when={contextMenu()}>
         {(menu) => (
           <div
@@ -6354,7 +8676,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             data-context-menu
             role="menu"
             aria-label={menu().nodeId ? "Idea actions" : "Canvas actions"}
-            class="map-toolbar menu-panel fixed z-50 w-60 text-sm cursor-default outline-none"
+            class="map-toolbar menu-panel fixed z-50 max-h-[calc(100dvh-1rem)] w-60 overflow-y-auto text-sm cursor-default outline-none"
             style={{
               left: `${menu().x}px`,
               top: `${menu().y}px`,
@@ -6389,8 +8711,76 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 };
                 const siblings = () =>
                   childrenOf(details().get(nodeId())?.parent);
+                const linked = () => view().map(nodeId());
                 return (
                   <>
+                    <Show when={linked()}>
+                      {(map) => (
+                        <>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="menu-item"
+                            disabled={!canVisit(map())}
+                            {...press(run(() => void openLinkedMap(nodeId())))}
+                          >
+                            <span class="min-w-0 truncate">
+                              {mapLook(map()).kind === "ready"
+                                ? `Open “${mapName(map())}”`
+                                : "Open map"}
+                            </span>
+                            <kbd class="ml-auto">{MOD_LABEL}Enter</kbd>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="menu-item"
+                            disabled={!canVisit(map())}
+                            {...press(run(() => togglePeek(nodeId())))}
+                          >
+                            Peek inside
+                            <kbd class="ml-auto">{ALT_LABEL}P</kbd>
+                          </button>
+                          <div class="menu-divider" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="menu-item"
+                            {...press(run(() => startLinking(nodeId())))}
+                          >
+                            Link another map…
+                            <kbd class="ml-auto">{ALT_LABEL}L</kbd>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="menu-item"
+                            title="Its ideas become children here"
+                            disabled={mapLook(map()).kind !== "ready"}
+                            {...press(
+                              run(
+                                () =>
+                                  void copyMapInto(nodeId(), map(), {
+                                    turn: true,
+                                  }),
+                              ),
+                            )}
+                          >
+                            Turn into a copy
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="menu-item"
+                            title="Keeps the text, note and color"
+                            {...press(run(() => unlinkMap(nodeId())))}
+                          >
+                            Unlink
+                          </button>
+                          <div class="menu-divider" />
+                        </>
+                      )}
+                    </Show>
                     <button
                       type="button"
                       role="menuitem"
@@ -6458,6 +8848,25 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                         : "Add notes"}
                       <kbd class="ml-auto">{ALT_LABEL}N</kbd>
                     </button>
+                    <Show when={!linked() && !multiSelected()}>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        {...press(run(() => startLinking(nodeId())))}
+                      >
+                        Link to a map…
+                        <kbd class="ml-auto">{ALT_LABEL}L</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="menu-item"
+                        {...press(run(() => startLinking(nodeId(), "copy")))}
+                      >
+                        Copy ideas from a map…
+                      </button>
+                    </Show>
                     <Show
                       when={
                         placedIds(nodeId()).length || spacedIds(nodeId()).length
@@ -6735,7 +9144,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   class="menu-item"
                   {...press(fromPanel(exportCurrentProject))}
                 >
-                  JSON
+                  Backup
                   <span class="menu-hint">.json</span>
                 </button>
                 <button
@@ -6760,6 +9169,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               )}
             >
               Preferences
+            </button>
+            <button
+              type="button"
+              class="menu-item"
+              aria-haspopup="dialog"
+              {...press(fromPanel(openDeleteMap))}
+            >
+              Delete map…
             </button>
           </fieldset>
           <AccountControls
@@ -6793,6 +9210,73 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         }
         onRetryCloud={cloudProblem() ? retryCloud : undefined}
       />
+      <Dialog
+        variant="center"
+        size="small"
+        open={deleteOpen()}
+        onClose={closeDeleteMap}
+        title="Delete map?"
+        closeLabel="Close delete map"
+      >
+        <Show when={deleteOpen()}>
+          <div class="flex flex-col gap-2 px-6 pt-4 pb-6 text-sm leading-6 text-stone-600">
+            <p class="break-words">
+              “{truncate(view().name(), 200)}” will be deleted from this browser
+              <Show when={deletesCloudCopy()}> and from Mindgrab Cloud</Show>.
+              <Show when={deletesCloudCopy()}>
+                {" "}
+                If you shared it, its link stops working.
+              </Show>
+            </p>
+            {/* Always a line here, so the dialog doesn't jump when the
+                count arrives. */}
+            <Show
+              when={!backlinksQuery.isPlaceholderData}
+              fallback={
+                <p class="text-stone-500">Checking which maps link to it…</p>
+              }
+            >
+              <Show
+                when={backlinks()}
+                fallback={<p>No ideas in other maps link to it.</p>}
+              >
+                {(count) => (
+                  <p>
+                    {count() === 1
+                      ? "1 idea in another map links"
+                      : `${count()} ideas in other maps link`}{" "}
+                    to it. {count() === 1 ? "It" : "They"} will show “Map not
+                    found”.
+                  </p>
+                )}
+              </Show>
+            </Show>
+            <div class="mt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                class="map-control outlined"
+                autofocus
+                {...press(closeDeleteMap)}
+              >
+                Cancel
+              </button>
+              {/* Not before the ideas linking to it are counted, so the
+                  warning above is never missed. */}
+              <button
+                type="button"
+                class="primary-button destructive"
+                disabled={
+                  backlinksQuery.isPlaceholderData ||
+                  deleteMapMutation.isPending
+                }
+                {...press(confirmDeleteMap)}
+              >
+                {deleteMapMutation.isPending ? "Deleting…" : "Delete map"}
+              </button>
+            </div>
+          </div>
+        </Show>
+      </Dialog>
     </section>
   );
 }

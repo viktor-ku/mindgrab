@@ -67,6 +67,8 @@ export interface NewNode {
   position?: NodePosition;
   gap?: number;
   endGap?: number;
+  // The map it stands for, making it a map idea.
+  map?: string;
   // The space the idea takes, taken first from a gap where it goes.
   fill?: number;
 }
@@ -78,6 +80,7 @@ export interface ForestNode {
   position?: NodePosition;
   gap?: number;
   endGap?: number;
+  map?: string;
   children: ForestNode[];
 }
 export type SnapshotListener = (snapshot: Uint8Array, origin: unknown) => void;
@@ -257,6 +260,7 @@ export function projectMindMap(view: DocumentView): MindMapNode[] {
       ...(node.position && { position: node.position }),
       ...(node.gap && { gap: node.gap }),
       ...(node.endGap && { endGap: node.endGap }),
+      ...(node.map && { map: node.map }),
     });
   for (const node of view.nodes)
     if (node.children.length)
@@ -290,6 +294,7 @@ export function isPristineSeed(
     (root.color === DEFAULT_NODE_COLOR ||
       root.color === EARLIER_DEFAULT_NODE_COLOR) &&
     !root.position &&
+    !root.map &&
     root.children.length === 0
   );
 }
@@ -317,6 +322,7 @@ function create(
       gap: init.gap ?? null,
       endGap: init.endGap ?? null,
     });
+  if (init.map) setNodeMap(doc, id, init.map);
   return id;
 }
 export const createNodeAt = (
@@ -385,6 +391,12 @@ export const setNodeColor = (
 ) =>
   doc.dispatch({ type: branch ? "colorBranch" : "setColor", id, color })
     .changed;
+// Links an idea to another map, making it a map idea, or unlinks it.
+export const setNodeMap = (
+  doc: ProjectDocument,
+  id: string,
+  map: string | null,
+) => doc.dispatch({ type: "setMap", id, map }).changed;
 export const reorderNode = (
   doc: ProjectDocument,
   id: string,

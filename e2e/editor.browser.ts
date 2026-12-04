@@ -240,7 +240,7 @@ async function downloadProject() {
     }),
   );
   const download = page.waitForEvent("download");
-  await projectMenu("Export JSON");
+  await projectMenu("Export backup");
   const saved = await download;
   const path = await saved.path();
   if (!path) throw new Error("No downloaded file.");
@@ -1118,8 +1118,7 @@ test("a backup downloads offline and imports twice with fresh identities and emp
   ).toBe(3);
   await page
     .getByRole("menuitem", {
-      name: `Portable · ${firstId.slice(0, 8)}`,
-      exact: true,
+      name: new RegExp(`^Portable · .+ · ${firstId.slice(0, 8)}$`),
     })
     .click();
   await page.waitForFunction(

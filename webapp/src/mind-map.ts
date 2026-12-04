@@ -11,6 +11,8 @@ export interface MindMapNode {
   // this idea among its siblings, and after its last child.
   gap?: number;
   endGap?: number;
+  // The map this idea stands for, by its id: a map idea.
+  map?: string;
   next?: MindMapNode[];
 }
 

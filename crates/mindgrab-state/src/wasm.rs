@@ -42,6 +42,9 @@ impl WasmProject {
     pub fn version(&self) -> Vec<u8> {
         self.0.version()
     }
+    pub fn unrelated(&self, bytes: &[u8]) -> bool {
+        self.0.unrelated(bytes)
+    }
     pub fn head(&self) -> Option<String> {
         self.0.head()
     }

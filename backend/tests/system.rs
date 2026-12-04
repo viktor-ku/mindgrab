@@ -2,7 +2,7 @@ mod common;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use common::*;
 use mindgrab_backend::auth::{SESSION_COOKIE, hash};
-use mindgrab_backend::config::Quota;
+use mindgrab_backend::config::{AuthMode, Quota};
 use mindgrab_state::{Color, Command, Project};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -30,6 +30,63 @@ async fn upload(f: &Fixture, browser: &str, id: Uuid, project: &Project) -> reqw
         .send()
         .await
         .unwrap()
+}
+#[tokio::test]
+async fn local_sign_in_offers_several_accounts() {
+    let f = Fixture::with_posthog("http://localhost:5173", AuthMode::Local, None).await;
+    for (account, external_id, email) in [
+        (None, "local_boba_tee", "boba.tee@mindgrab.test"),
+        (Some("mochi"), "local_mochi_bun", "mochi.bun@mindgrab.test"),
+        (Some("taro"), "local_taro_pie", "taro.pie@mindgrab.test"),
+    ] {
+        let mut request = f.post("startLogin", "");
+        if let Some(account) = account {
+            request = request.query(&[("account", account)]);
+        }
+        let started = request.send().await.unwrap();
+        assert_eq!(started.status(), 303);
+        let jar = cookies(started.headers());
+        let location =
+            reqwest::Url::parse(started.headers()["location"].to_str().unwrap()).unwrap();
+        let callback = format!(
+            "{}/api/auth/callback.php?{}",
+            f.url,
+            location.query().unwrap()
+        );
+        let response = f
+            .client
+            .get(&callback)
+            .header("cookie", jar.join("; "))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 303);
+        let location = response.headers()["location"].to_str().unwrap();
+        assert!(!location.contains("auth_error"), "{location}");
+        let jar = cookies(response.headers());
+        let session = format!("{}=", f.backend.config.cookie_name(SESSION_COOKIE));
+        let browser = jar
+            .iter()
+            .find_map(|cookie| cookie.strip_prefix(&session))
+            .unwrap();
+        let user: Value = f
+            .rpc("getMe", browser, json!({}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(user["external_id"], external_id);
+        assert_eq!(user["email"], email);
+    }
+    // Only the offered accounts sign in.
+    let unknown = f
+        .post("startLogin", "")
+        .query(&[("account", "eve")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 400);
+    f.close().await;
 }
 #[tokio::test]
 async fn authkit_state_pkce_callback_refresh_and_logout() {
@@ -214,11 +271,12 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
     let alice = f.credential("alice").await;
     let bob = f.credential("bob").await;
     let id = Uuid::new_v4();
+    // Made offline on New Year's Day, registered now.
     assert_eq!(
         f.rpc(
             "createProject",
             &alice,
-            json!({"projectId":id,"schemaVersion":1})
+            json!({"projectId":id,"schemaVersion":1,"createdAt":1767225600000_i64})
         )
         .await
         .status(),
@@ -242,6 +300,15 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
     assert_eq!(committed.view().unwrap(), original.view().unwrap());
     let duplicate = upload(&f, &alice, id, &original).await;
     assert_eq!(duplicate.json::<Value>().await.unwrap()["revision"], "1");
+    // A different map, made apart under the same id, is not saved into it.
+    let apart = Project::new("Planning").unwrap();
+    let unrelated = upload(&f, &alice, id, &apart).await;
+    assert_eq!(unrelated.status(), 409);
+    assert_eq!(
+        unrelated.json::<Value>().await.unwrap()["error"]["code"],
+        "unrelated_history"
+    );
+    assert_eq!(baseline(&f, &alice, id).await.1, "1");
     let mut a = Project::from_snapshot(&original.snapshot().unwrap()).unwrap();
     let mut b = Project::from_snapshot(&original.snapshot().unwrap()).unwrap();
     a.apply(Command::EditText {
@@ -311,6 +378,7 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
         .await
         .unwrap();
     assert_eq!(list["projects"][0]["name"], "Planning");
+    assert_eq!(list["projects"][0]["createdAt"], "2026-01-01T00:00:00.000Z");
     let updated_at = list["projects"][0]["updatedAt"].as_str().unwrap();
     assert!(
         updated_at.ends_with('Z') && updated_at.len() == 27,
@@ -340,12 +408,34 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
             .status(),
         200
     );
-    assert_eq!(upload(&f, &alice, id, &a).await.status(), 404);
+    // Saves and reads say the map was deleted, so the account's other
+    // devices delete their copies too.
+    let refused = upload(&f, &alice, id, &a).await;
+    assert_eq!(refused.status(), 404);
     assert_eq!(
-        f.rpc("getProjectSnapshot", &alice, json!({"projectId":id}))
-            .await
-            .status(),
-        404
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_deleted"}})
+    );
+    let refused = f
+        .rpc("getProjectSnapshot", &alice, json!({"projectId":id}))
+        .await;
+    assert_eq!(refused.status(), 404);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_deleted"}})
+    );
+    // A map the account never had is not one it deleted.
+    let refused = f
+        .rpc(
+            "getProjectSnapshot",
+            &alice,
+            json!({"projectId":Uuid::new_v4()}),
+        )
+        .await;
+    assert_eq!(refused.status(), 404);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_not_found"}})
     );
     let list: Value = f
         .rpc("listProjects", &alice, json!({"limit":100}))
@@ -354,6 +444,21 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
         .await
         .unwrap();
     assert!(list["projects"].as_array().unwrap().is_empty());
+    // A new map, such as one restored from a backup, does not take the
+    // deleted map's ID: devices that missed the delete would merge into it.
+    let refused = f
+        .rpc(
+            "createProject",
+            &alice,
+            json!({"projectId":id,"schemaVersion":1,"fresh":true}),
+        )
+        .await;
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error":{"code":"project_id_conflict"}})
+    );
+    // The same map, its cloud saving turned back on, does.
     assert_eq!(
         f.rpc(
             "createProject",
@@ -365,6 +470,17 @@ async fn persistent_merge_concurrency_ownership_validation_deletion_and_native_c
         200
     );
     assert_eq!(upload(&f, &alice, id, &committed).await.status(), 200);
+    // A fresh registration of a map the account has is the map's own.
+    assert_eq!(
+        f.rpc(
+            "createProject",
+            &alice,
+            json!({"projectId":id,"schemaVersion":1,"fresh":true})
+        )
+        .await
+        .status(),
+        200
+    );
     f.close().await;
 }
 
@@ -625,6 +741,151 @@ async fn share_links_grant_anonymous_read_only_access_until_revoked() {
         .await
         .unwrap();
     assert!(link["token"].is_null());
+    f.close().await;
+}
+
+async fn shared_maps(f: &Fixture, token: &str) -> reqwest::Response {
+    f.client
+        .post(format!("{}/api/getSharedMaps.php", f.url))
+        .json(&json!({ "token": token }))
+        .send()
+        .await
+        .unwrap()
+}
+/// Creates and uploads a map of `browser`'s named `name`, whose ideas link to
+/// `links`.
+async fn map_linking(f: &Fixture, browser: &str, name: &str, links: &[Uuid]) -> Uuid {
+    let id = Uuid::new_v4();
+    assert_eq!(
+        f.rpc(
+            "createProject",
+            browser,
+            json!({"projectId":id,"schemaVersion":1})
+        )
+        .await
+        .status(),
+        200
+    );
+    let mut project = Project::new(name).unwrap();
+    for link in links {
+        let idea = project
+            .apply(Command::CreateNode {
+                parent: None,
+                index: None,
+                text: "Linked".into(),
+                color: Color::BLUE,
+                fill: None,
+            })
+            .unwrap()
+            .created_node
+            .unwrap();
+        project
+            .apply(Command::SetMap {
+                id: idea,
+                map: Some(link.to_string()),
+            })
+            .unwrap();
+    }
+    assert_eq!(upload(f, browser, id, &project).await.status(), 200);
+    id
+}
+#[tokio::test]
+async fn share_link_viewers_may_follow_only_the_owners_shared_linked_maps() {
+    let f = Fixture::new("http://localhost:5173").await;
+    let alice = f.credential("alice").await;
+    let bob = f.credential("bob").await;
+    let token = |value: Value| value["token"].as_str().unwrap().to_owned();
+    // Bob's map is shared, but it is not Alice's to show.
+    let bobs = map_linking(&f, &bob, "Bob's map", &[]).await;
+    share(&f, &bob, bobs, true).await;
+    let public = map_linking(&f, &alice, "Public", &[]).await;
+    let public_token = token(share(&f, &alice, public, true).await);
+    let private = map_linking(&f, &alice, "Private", &[]).await;
+    // Shared, but not linked: the viewer learns nothing about it.
+    let unlinked = map_linking(&f, &alice, "Unlinked", &[]).await;
+    share(&f, &alice, unlinked, true).await;
+    let nowhere = Uuid::new_v4();
+    let main = map_linking(
+        &f,
+        &alice,
+        "Main",
+        &[public, private, bobs, nowhere, public],
+    )
+    .await;
+    let main_token = token(share(&f, &alice, main, true).await);
+
+    let response = shared_maps(&f, &main_token).await;
+    assert_eq!(response.status(), 200);
+    let value: Value = response.json().await.unwrap();
+    assert_eq!(
+        value,
+        json!({"maps":[{"projectId":public,"name":"Public","token":public_token}]})
+    );
+    // A map without map ideas links nothing; a bad link reads nothing.
+    let value: Value = shared_maps(&f, &public_token).await.json().await.unwrap();
+    assert_eq!(value, json!({"maps":[]}));
+    for bad in ["", "short", &"x".repeat(43)] {
+        assert_eq!(shared_maps(&f, bad).await.status(), 404, "{bad}");
+    }
+
+    // Sharing the private map lets viewers follow it; unsharing one stops it.
+    let private_token = token(share(&f, &alice, private, true).await);
+    share(&f, &alice, public, false).await;
+    let value: Value = shared_maps(&f, &main_token).await.json().await.unwrap();
+    assert_eq!(
+        value,
+        json!({"maps":[{"projectId":private,"name":"Private","token":private_token}]})
+    );
+    // Deleting a linked map hides it too, and an unshared map reads nothing.
+    assert_eq!(
+        f.rpc("deleteProject", &alice, json!({"projectId":private}))
+            .await
+            .status(),
+        200
+    );
+    let value: Value = shared_maps(&f, &main_token).await.json().await.unwrap();
+    assert_eq!(value, json!({"maps":[]}));
+    share(&f, &alice, main, false).await;
+    assert_eq!(shared_maps(&f, &main_token).await.status(), 404);
+    f.close().await;
+}
+
+#[tokio::test]
+async fn owners_list_the_share_links_of_their_maps_at_once() {
+    let f = Fixture::new("http://localhost:5173").await;
+    let alice = f.credential("alice").await;
+    let bob = f.credential("bob").await;
+    let shared_map = map_linking(&f, &alice, "Shared", &[]).await;
+    let link = share(&f, &alice, shared_map, true).await["token"].clone();
+    let private = map_linking(&f, &alice, "Private", &[]).await;
+    let bobs = map_linking(&f, &bob, "Bob's map", &[]).await;
+    share(&f, &bob, bobs, true).await;
+    let nowhere = Uuid::new_v4();
+    let mut expected = vec![
+        json!({"projectId":shared_map,"token":link}),
+        json!({"projectId":private,"token":null}),
+    ];
+    expected.sort_by_key(|value| value["projectId"].as_str().unwrap().to_owned());
+    // Only the account's own maps answer; others are left out, not refused.
+    let response = f
+        .rpc(
+            "listShareLinks",
+            &alice,
+            json!({"projectIds":[shared_map, private, bobs, nowhere]}),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let value: Value = response.json().await.unwrap();
+    assert_eq!(value, json!({ "links": expected }));
+    let args = json!({"projectIds":[shared_map]});
+    assert_eq!(f.rpc("listShareLinks", "", args).await.status(), 401);
+    let many: Vec<Uuid> = (0..101).map(|_| Uuid::new_v4()).collect();
+    assert_eq!(
+        f.rpc("listShareLinks", &alice, json!({ "projectIds": many }))
+            .await
+            .status(),
+        400
+    );
     f.close().await;
 }
 

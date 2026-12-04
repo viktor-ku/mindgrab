@@ -196,6 +196,11 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "bindings", ts(optional))]
     pub end_gap: Option<f64>,
+    /// The map this idea stands for, by its id: a map idea. It keeps its own
+    /// text, note, color and children; the link only points at the other map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "bindings", ts(optional))]
+    pub map: Option<String>,
     pub depth: usize,
 }
 
@@ -215,6 +220,20 @@ pub struct ProjectView {
     pub legacy: Option<crate::LegacyPreferences>,
     pub roots: Vec<String>,
     pub nodes: Vec<Node>,
+}
+
+impl ProjectView {
+    /// The maps this map's ideas link to, each once, in order.
+    pub fn linked_maps(&self) -> Vec<String> {
+        let mut maps: Vec<String> = self
+            .nodes
+            .iter()
+            .filter_map(|node| node.map.clone())
+            .collect();
+        maps.sort();
+        maps.dedup();
+        maps
+    }
 }
 
 /// Commands are the shared application API. UI code sends intent to Rust.
@@ -310,6 +329,11 @@ pub enum Command {
         id: String,
         gap: Option<f64>,
         end_gap: Option<f64>,
+    },
+    /// Links an idea to another map, or unlinks it with `None`.
+    SetMap {
+        id: String,
+        map: Option<String>,
     },
     /// Drops the preferences an older map kept in its document, once they are
     /// its preferences. Not an edit: excluded from undo.

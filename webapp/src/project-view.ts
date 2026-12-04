@@ -16,6 +16,10 @@ export interface ProjectView {
   forest: Accessor<MindMapNode[]>;
   text(id: string): string;
   note(id: string): string;
+  // The map an idea stands for, when it is a map idea.
+  map(id: string): string | undefined;
+  // Every map the map's ideas stand for, each once.
+  maps: Accessor<string[]>;
 }
 export function createProjectView(doc: ProjectDocument): ProjectView {
   return createReplaceableProjectView(doc).view;
@@ -36,6 +40,13 @@ export function createReplaceableProjectView(first?: ProjectDocument) {
   const [forest, setForest] = createSignal<MindMapNode[]>([]);
   const texts = new Map<string, [Accessor<string>, Setter<string>]>();
   const notes = new Map<string, [Accessor<string>, Setter<string>]>();
+  const links = new Map<
+    string,
+    [Accessor<string | undefined>, Setter<string | undefined>]
+  >();
+  const [maps, setMaps] = createSignal<string[]>([], {
+    equals: (a, b) => a.join() === b.join(),
+  });
   let structure = "";
   function textSignal(id: string) {
     const signal = texts.get(id) ?? createSignal("");
@@ -47,11 +58,17 @@ export function createReplaceableProjectView(first?: ProjectDocument) {
     notes.set(id, signal);
     return signal;
   }
+  function linkSignal(id: string) {
+    const signal = links.get(id) ?? createSignal<string | undefined>();
+    links.set(id, signal);
+    return signal;
+  }
   function refresh() {
     if (!doc) {
       batch(() => {
         setStatus("loading");
         setForest([]);
+        setMaps([]);
       });
       structure = "";
       return;
@@ -65,13 +82,18 @@ export function createReplaceableProjectView(first?: ProjectDocument) {
         // The empty forest has no structure, so the next map shows in full.
         structure = "";
         setForest([]);
+        setMaps([]);
         return;
       }
       setName(state.view.name);
+      const linked = new Set<string>();
       for (const node of state.view.nodes) {
         textSignal(node.id)[1](node.text);
         noteSignal(node.id)[1](node.note);
+        if (node.map || links.has(node.id)) linkSignal(node.id)[1](node.map);
+        if (node.map) linked.add(node.map);
       }
+      setMaps([...linked].sort());
       const next = JSON.stringify([
         state.view.roots,
         state.view.nodes.map(({ text, ...node }) => node),
@@ -99,6 +121,8 @@ export function createReplaceableProjectView(first?: ProjectDocument) {
     forest,
     text: (id) => textSignal(id)[0](),
     note: (id) => noteSignal(id)[0](),
+    map: (id) => linkSignal(id)[0](),
+    maps,
   };
   return { view, show };
 }

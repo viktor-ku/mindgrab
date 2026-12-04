@@ -3,7 +3,12 @@ import type { QueryClient } from "@tanstack/solid-query";
 import { backendEndpoint } from "./backend";
 import { LoroApi, decodeBase64, SyncError } from "./loro-api";
 import type { CloudSnapshot } from "./loro-api";
-import { ORIGIN, openProjectDocument } from "./project-document";
+import {
+  isProjectId,
+  ORIGIN,
+  openProjectDocument,
+  projectName,
+} from "./project-document";
 import type { ProjectDocument } from "./project-document";
 import type {
   CloudMarker,
@@ -96,6 +101,17 @@ function committedVersion(id: string, snapshot: Uint8Array) {
     remote.destroy();
   }
 }
+// Whether `data`, the cloud's copy of the document's map, is a different map
+// under the same id: a history of its own, made by none of the peers that
+// made this one. A backup imports as new changes, so a backup of a map that
+// never reached the cloud, imported on another device and saved to the cloud
+// from there, is one. The cloud refuses to save such a map into another
+// ("unrelated_history"), for a device that read the copy before it was there.
+function foreignCopy(doc: ProjectDocument, data: Uint8Array) {
+  return doc.ready && !!data.length && doc.native().unrelated(data);
+}
+// Thrown when the cloud copy is another map; see `foreignCopy`.
+class ForeignCopy extends Error {}
 // Whether the document holds anything the cloud copy at `committed` lacks.
 function unsaved(doc: ProjectDocument, committed?: Uint8Array) {
   return doc.ready && (!committed || committed.join(",") !== doc.version());
@@ -116,10 +132,58 @@ export interface SyncOptions {
   // The revision a listing just reported for the map. A map whose marker
   // names it is not read before uploading.
   revision?: string;
+  // The map was deleted on another device, and the changes made here that
+  // the cloud never got are kept in a new map: the deleted map's name, and
+  // the new map's. `foreign`: the map was not deleted, but another device
+  // saved a different map under its id, and this device's map is kept in the
+  // new map whole.
+  onKept?: (
+    name: string,
+    kept: { id: string; name: string },
+    foreign?: boolean,
+  ) => void;
+  // Whether something is being typed into the map that it does not hold
+  // yet, such as a new name: a change of its own for `onKept`.
+  drafting?: () => boolean;
 }
 const unavailable = () =>
   new SyncError("Cloud saving is unavailable. Retrying…");
 const fenced = () => new DOMException("Disposed", "AbortError");
+
+// One map's cloud work at a time across tabs: its syncs, and deleting its
+// cloud copy.
+function withCloudLock<T>(
+  repository: ProjectRepository,
+  id: string,
+  signal: AbortSignal,
+  work: () => Promise<T>,
+): Promise<T> {
+  return globalThis.navigator?.locks
+    ? navigator.locks.request(
+        `${repository.names.catalog}/cloud/${id}`,
+        { signal },
+        work,
+      )
+    : work();
+}
+
+// Deletes the cloud copies, share links with them, of the maps deleted on
+// this device. Each waits for a sync of its map that is under way, and a
+// sync waiting behind it finds the map deleted and saves nothing.
+export async function deleteCloudCopies(
+  repository: ProjectRepository,
+  api: LoroApi,
+  signal: AbortSignal,
+) {
+  for (const [id, mark] of await repository.deleted()) {
+    if (!mark.cloud) continue;
+    signal.throwIfAborted();
+    await withCloudLock(repository, id, signal, async () => {
+      await api.remove(id, signal);
+      await repository.markCloudDeleted(id);
+    });
+  }
+}
 
 // One query per project lifetime. Query serializes runs, retries transient
 // failures with backoff, pauses while offline, and refetches on focus,
@@ -149,6 +213,10 @@ export class ProjectSync {
   #listed?: string;
   #paused = false;
   #authPaused = false;
+  // Set when the socket said the map is unavailable and a read was forced;
+  // cleared by the next notification, so a socket that keeps closing falls
+  // back to reconnecting at most once a second.
+  #forced = false;
   #status: CloudStatus = { status: "saving" };
   readonly #stopSaving: () => void;
   constructor(
@@ -283,13 +351,16 @@ export class ProjectSync {
   }
   async #run(signal: AbortSignal): Promise<null> {
     try {
-      await (globalThis.navigator?.locks
-        ? navigator.locks.request(
-            `${this.repository.names.catalog}/cloud/${this.handle.id}`,
-            { signal },
-            () => this.#sync(signal),
-          )
-        : this.#sync(signal));
+      await withCloudLock(this.repository, this.handle.id, signal, async () => {
+        try {
+          await this.#sync(signal);
+        } catch (error) {
+          if (error instanceof ForeignCopy) return this.#foreign(signal);
+          if (!(error instanceof SyncError && error.code === "project_deleted"))
+            throw error;
+          await this.#deletedElsewhere(signal);
+        }
+      });
     } catch (error) {
       if (signal.aborted || this.#paused) throw error;
       // Opting out fenced this run; the next one deletes the cloud copy.
@@ -314,7 +385,52 @@ export class ProjectSync {
     }
     return null;
   }
-  async #sync(signal: AbortSignal) {
+  // The account deleted this map's cloud copy since this device registered
+  // it, so it was deleted on another device: it is deleted here too, as a
+  // delete here would, with no cloud copy left to delete. Unless it only
+  // left the cloud, its cloud saving turned off on that device, which sends
+  // that to the account before deleting the copy (see below): the account's
+  // preferences, taken up first, then fence this run, and the next one
+  // finds the map kept out of the cloud.
+  // Changes made here that the cloud never got, such as ideas added offline
+  // or text typed since, were not the other device's to delete: they are
+  // kept in a new map beside it (see `ProjectRepository.keep`).
+  async #deletedElsewhere(signal: AbortSignal) {
+    await this.repository.preferences.sync(this.api, signal);
+    this.#alive(signal);
+    const { id, doc } = this.handle;
+    const kept =
+      unsaved(doc, this.#committed) || this.#options.drafting?.()
+        ? await this.repository.keep(id, doc)
+        : undefined;
+    await this.repository.remove(id, { elsewhere: true, kept: kept?.id });
+    this.#setStatus({ status: "disabled" });
+    if (kept) this.#options.onKept?.(projectName(doc) ?? "", kept);
+  }
+  // Another device saved a different map under this map's id; see
+  // `foreignCopy`. Merging the two would show every idea of both. This
+  // device's map goes on, whole, in a new map beside it, and leaves the id to
+  // the cloud's, which comes down with the next listing (see
+  // `discoverProjects`).
+  async #foreign(signal: AbortSignal) {
+    this.#alive(signal);
+    const { id, doc } = this.handle;
+    const kept = await this.repository.keep(id, doc);
+    await this.repository.remove(id, {
+      elsewhere: true,
+      kept: kept.id,
+      foreign: true,
+    });
+    this.#setStatus({ status: "disabled" });
+    this.#options.onKept?.(projectName(doc) ?? "", kept, true);
+  }
+  async #sync(signal: AbortSignal): Promise<void> {
+    // A map deleted here, perhaps in another tab, is not saved again: that
+    // would register it anew and bring its cloud copy back.
+    if (await this.repository.isDeleted(this.handle.id)) {
+      this.#setStatus({ status: "disabled" });
+      return;
+    }
     if (!this.handle.saving.cloud) {
       if (
         !this.#deleted &&
@@ -323,7 +439,14 @@ export class ProjectSync {
           (await this.repository.cloudAttempted(this.handle.id)))
       ) {
         this.#setStatus({ status: "deleting" });
-        await this.api.remove(this.handle.id, signal);
+        // The account learns the map left the cloud before its copy goes, so
+        // its other devices keep theirs rather than delete them.
+        await this.repository.preferences.sync(this.api, signal);
+        signal.throwIfAborted();
+        // The account keeps the map in the cloud after all, such as one
+        // another device just put there: its copy stays, and this one syncs.
+        if (this.handle.saving.cloud) return this.#sync(signal);
+        await this.api.remove(this.handle.id, signal, { keptOut: true });
         signal.throwIfAborted();
         await this.repository.markUnregistered(this.handle.id);
         this.#registered = false;
@@ -351,7 +474,29 @@ export class ProjectSync {
       this.#registrationStarted = true;
       await this.repository.markCloudAttempted(this.handle.id);
       this.#alive(signal);
-      await this.api.register(this.handle.id, signal);
+      // A map whose own switch keeps it in the cloud, unlike the account's
+      // other maps, says so before it appears there: the account's other
+      // devices would otherwise take it for one to keep out, and delete it.
+      if (
+        (await this.repository.preferences.levels(this.handle.id)).map
+          .saveInCloud !== undefined
+      ) {
+        await this.repository.preferences.sync(this.api, signal);
+        this.#alive(signal);
+      }
+      const createdAt = await this.repository.createdAt(this.handle.id);
+      this.#alive(signal);
+      try {
+        await this.api.register(this.handle.id, signal, { createdAt });
+      } catch (error) {
+        // The account deleted a map under this id, such as a copy of this
+        // one from a backup, and its id takes no map again; or another
+        // account holds it. This device's map is kept under a new id, as for
+        // a map deleted on another device.
+        if (error instanceof SyncError && error.code === "project_id_conflict")
+          throw new SyncError(error.message, "blocked", "project_deleted");
+        throw error;
+      }
       this.#alive(signal);
       await this.repository.markRegistered(this.handle.id);
       this.#alive(signal);
@@ -382,6 +527,10 @@ export class ProjectSync {
       try {
         receipt = await this.api.merge(this.handle.id, upload, signal);
       } catch (error) {
+        // The cloud copy is another map: one saved under this id by another
+        // device since this one read it empty (see `foreignCopy`).
+        if (error instanceof SyncError && error.code === "unrelated_history")
+          throw new ForeignCopy();
         // The cloud copy no longer holds what these changes build on: it was
         // deleted and created again since it was read. Send the whole
         // document, once.
@@ -460,6 +609,10 @@ export class ProjectSync {
     let version: Uint8Array | undefined;
     if (update || reply.data) {
       const data = decodeBase64(reply.data);
+      // Until the cloud holds something of this device's, the copy may be
+      // another map's: one saved there since this device read it empty, as
+      // while this device's first save failed.
+      if (!this.#committed && foreignCopy(doc, data)) throw new ForeignCopy();
       try {
         doc.merge(data, ORIGIN.remote);
       } catch (error) {
@@ -509,18 +662,27 @@ export class ProjectSync {
     // the one sent on connect, its periodic repeat, or the echo of this
     // tab's own save.
     provider.on("sync", (_synced, revision) => {
+      this.#forced = false;
       if (revision === undefined || revision !== this.#cloud?.revision)
         this.#trigger(true);
     });
     provider.on("connection-close", (event) => {
       if (this.destroyed || this.#paused || !event) return;
-      if (event.code === 1008)
+      // A map the account no longer has, such as one deleted on another
+      // device, is read again: the sync finds out what became of it.
+      if (event.code === 1008 && event.reason !== "Project unavailable")
         this.#pause({
           status: event.reason === "Sign in again" ? "auth" : "blocked",
           message: event.reason,
         });
+      else if (this.#options.manual) return;
+      // Read at once, even right after a sync: the map is likely deleted.
+      else if (event.code === 1008 && !this.#forced) {
+        this.#forced = true;
+        this.#trigger(true);
+      }
       // Reconnect through a sync, at most once a second.
-      else if (!this.#options.manual)
+      else
         void this.api.queryClient.prefetchQuery({
           ...this.#queryOptions(),
           staleTime: 1000,
@@ -552,10 +714,21 @@ export async function discoverProjects(
   signal: AbortSignal,
   stalled?: string,
 ) {
+  // Read before the listing: a map whose cloud copy was deleted before the
+  // listing was asked for, yet is in it, was restored since (a backup
+  // imported under its id). Its mark goes, and it comes back here. A map
+  // whose cloud copy is still to be deleted stays deleted: a listing read
+  // before the delete still names it.
+  const deleted = await repository.deleted();
   const projects = await api.list(signal);
   const listed = new Map(
     projects.map((project) => [project.projectId, project.revision]),
   );
+  for (const project of projects)
+    if (deleted.get(project.projectId)?.cloud === false) {
+      await repository.unmarkDeleted(project.projectId);
+      deleted.delete(project.projectId);
+    }
   const knownProjects = new Map(
     (await repository.list()).map((entry) => [entry.id, entry]),
   );
@@ -565,9 +738,18 @@ export async function discoverProjects(
   for (const project of projects) {
     signal.throwIfAborted();
     const known = knownProjects.get(project.projectId);
+    // A map downloaded before shows when it was made, not when it came.
     if (
       known &&
-      (project.projectId !== stalled || known.saving?.cloud === false)
+      project.createdAt &&
+      project.createdAt < known.createdAt &&
+      !deleted.has(project.projectId)
+    )
+      await repository.setCreatedAt(project.projectId, project.createdAt);
+    if (
+      deleted.has(project.projectId) ||
+      (known &&
+        (project.projectId !== stalled || known.saving?.cloud === false))
     )
       continue;
     try {
@@ -584,6 +766,8 @@ export async function discoverProjects(
         signal,
       );
       await handle.close();
+      if (project.createdAt)
+        await repository.setCreatedAt(project.projectId, project.createdAt);
     } catch (error) {
       // A cloud that is busy or unreachable for one map may serve the next;
       // signing in again or a refusal holds for every map.
@@ -598,14 +782,50 @@ export async function discoverProjects(
   return { listed, unreadable };
 }
 
+// Downloads one of the account's maps this device does not have yet, such as
+// one just made on another device, before it is called missing. Whether the
+// map is here now: false when the account has no such map, or none with a
+// document yet, and for a map deleted here.
+export async function fetchCloudProject(
+  repository: ProjectRepository,
+  api: LoroApi,
+  id: string,
+  signal: AbortSignal,
+) {
+  if (!isProjectId(id) || (await repository.isDeleted(id))) return false;
+  if ((await repository.list()).some((entry) => entry.id === id)) return true;
+  let snapshot: CloudSnapshot;
+  try {
+    snapshot = await api.snapshot(id, signal);
+  } catch (error) {
+    if (
+      error instanceof SyncError &&
+      (error.code === "project_not_found" || error.code === "project_deleted")
+    )
+      return false;
+    throw error;
+  }
+  if (!snapshot.data) return false;
+  const handle = await importCloudProject(
+    repository,
+    api,
+    id,
+    signal,
+    snapshot,
+  );
+  await handle.close();
+  return true;
+}
+
 // Stores one cloud project locally, marks it registered and leaves it open.
 async function importCloudProject(
   repository: ProjectRepository,
   api: LoroApi,
   id: string,
   signal: AbortSignal,
+  read?: CloudSnapshot,
 ) {
-  const snapshot = await api.snapshot(id, signal);
+  const snapshot = read ?? (await api.snapshot(id, signal));
   signal.throwIfAborted();
   const data = decodeBase64(snapshot.data);
   // Inspect cloud preferences before opening any writable local database.
@@ -652,9 +872,14 @@ export async function openLatestCloudProject(
       entry,
     ]),
   );
+  const deleted = await repository.deleted();
   const latest = recent.find(({ projectId }) => {
     const entry = known.get(projectId);
-    return entry?.saving?.cloud !== false && !entry?.claimPending;
+    return (
+      entry?.saving?.cloud !== false &&
+      !entry?.claimPending &&
+      !deleted.has(projectId)
+    );
   });
   if (!latest) return null;
   const handle = await importCloudProject(
@@ -663,6 +888,8 @@ export async function openLatestCloudProject(
     latest.projectId,
     signal,
   );
+  if (latest.createdAt)
+    await repository.setCreatedAt(handle.id, latest.createdAt).catch(() => {});
   await repository.setLatestProject(handle.id).catch(() => {});
   return handle;
 }
@@ -682,11 +909,21 @@ export class CloudWorkspace {
   readonly #abort = new AbortController();
   readonly #onStatus: (status: CloudStatus | undefined) => void;
   readonly #onCatalog: () => void;
+  // See `SyncOptions.onKept`; for the maps not open, whose syncs run here.
+  readonly #onKept?: SyncOptions["onKept"];
+  // See `SyncOptions.drafting`; for the open map.
+  readonly #drafting?: SyncOptions["drafting"];
   #active?: ProjectSync;
   #background?: ProjectSync;
   readonly #queryKey: readonly string[];
   readonly #observer: QueryObserver<null, Error, null, null, readonly string[]>;
   readonly #stopQuery: () => void;
+  // A listing every few seconds, much lighter than a pass, which starts a
+  // pass when the account's maps change: one deleted, made or restored on
+  // another device reaches this one within moments, not with the next pass.
+  readonly #watch: QueryObserver<null, Error, null, null, readonly string[]>;
+  readonly #stopWatch: () => void;
+  #listed?: Map<string, string>;
   #authPaused = false;
 
   constructor(
@@ -695,6 +932,7 @@ export class CloudWorkspace {
     onCatalog: () => void,
     api?: LoroApi,
     queryClient?: QueryClient,
+    { onKept, drafting }: Pick<SyncOptions, "onKept" | "drafting"> = {},
   ) {
     this.repository = repository;
     this.api =
@@ -707,6 +945,8 @@ export class CloudWorkspace {
       );
     this.#onStatus = onStatus;
     this.#onCatalog = onCatalog;
+    this.#onKept = onKept;
+    this.#drafting = drafting;
     this.#queryKey = [
       "cloud-workspace",
       repository.names.catalog,
@@ -727,6 +967,39 @@ export class CloudWorkspace {
       gcTime: 0,
     });
     this.#stopQuery = this.#observer.subscribe(() => {});
+    this.#watch = new QueryObserver(this.api.queryClient, {
+      queryKey: [...this.#queryKey, "listing"] as readonly string[],
+      queryFn: () => this.#watchListing(),
+      networkMode: "online",
+      refetchInterval: 5_000,
+      retry: false,
+      gcTime: 0,
+    });
+    this.#stopWatch = this.#watch.subscribe(() => {});
+  }
+  async #watchListing(): Promise<null> {
+    if (this.#abort.signal.aborted || this.#authPaused) return null;
+    const listed = new Map(
+      (await this.api.list(this.#abort.signal)).map((project) => [
+        project.projectId,
+        project.revision,
+      ]),
+    );
+    const before = this.#listed;
+    this.#listed = listed;
+    // A map made, deleted or changed on another device (a rename shows on
+    // the ideas linking it) is synced now. The open map syncs itself.
+    const open = this.#active?.handle.id;
+    if (
+      before &&
+      (before.size !== listed.size ||
+        [...listed].some(
+          ([id, revision]) =>
+            !before.has(id) || (id !== open && before.get(id) !== revision),
+        ))
+    )
+      this.refresh();
+    return null;
   }
   activate(handle: ProjectHandle) {
     if (this.#abort.signal.aborted || this.#authPaused) return;
@@ -734,6 +1007,7 @@ export class CloudWorkspace {
     this.#onStatus({ status: "saving" });
     this.#active = new ProjectSync(handle, this.repository, {
       api: this.api,
+      drafting: this.#drafting,
       onStatus: (status) => {
         if (this.#abort.signal.aborted) return;
         if (status.status === "auth") this.#pauseForAuth(status.message);
@@ -751,10 +1025,48 @@ export class CloudWorkspace {
     if (this.#authPaused || this.#abort.signal.aborted) return;
     void this.#observer.refetch({ cancelRefetch: false });
   }
+  // A pass now, rather than with the next poll: a map just made here is saved
+  // to the cloud at once.
+  refresh() {
+    if (this.#authPaused || this.#abort.signal.aborted) return;
+    void this.#observer.refetch({ cancelRefetch: false });
+  }
+  // Syncs one of the maps not open now, as a pass does, rather than with the
+  // next pass: a map peeked into shows changes, or leaves once it is deleted
+  // on another device, within moments.
+  async check(id: string) {
+    if (this.#authPaused || this.#abort.signal.aborted) return;
+    if (id === this.#active?.handle.id) return;
+    if (!(await this.repository.list()).some((entry) => entry.id === id))
+      return;
+    const handle = await this.repository.open(id, { remember: false });
+    const sync = new ProjectSync(handle, this.repository, {
+      api: this.api,
+      provider: silentProvider,
+      manual: true,
+      onKept: this.#onKept,
+    });
+    try {
+      await sync.syncNow();
+      if (sync.status.status === "auth")
+        this.#pauseForAuth(sync.status.message);
+    } finally {
+      sync.destroy();
+      await handle.close();
+    }
+  }
+  // Deletes the cloud copies of maps just deleted here now, rather than with
+  // the next pass, which retries any that fail.
+  async deleteCloudCopies() {
+    if (this.#authPaused || this.#abort.signal.aborted) return;
+    await deleteCloudCopies(this.repository, this.api, this.#abort.signal);
+  }
   async #refresh(): Promise<null> {
     if (this.#abort.signal.aborted || this.#authPaused) return null;
     const signal = this.#abort.signal;
     try {
+      // First, so a listing below no longer names them.
+      await deleteCloudCopies(this.repository, this.api, signal);
       // One unreadable map must not hold back the uploads of the others; it
       // still fails the pass afterwards, so the pass is retried.
       const active = this.#active;
@@ -784,6 +1096,7 @@ export class CloudWorkspace {
             provider: silentProvider,
             manual: true,
             revision: discovered.listed.get(entry.id),
+            onKept: this.#onKept,
           });
           this.#background = sync;
           await sync.syncNow();
@@ -811,6 +1124,7 @@ export class CloudWorkspace {
     if (this.#authPaused || this.#abort.signal.aborted) return;
     this.#authPaused = true;
     this.#observer.setOptions({ ...this.#observer.options, enabled: false });
+    this.#watch.setOptions({ ...this.#watch.options, enabled: false });
     this.#active?.pauseForAuth(message);
     this.#background?.pauseForAuth(message);
     this.#onStatus({ status: "auth", message });
@@ -819,6 +1133,12 @@ export class CloudWorkspace {
     this.#abort.abort();
     this.#stopQuery();
     this.#observer.destroy();
+    this.#stopWatch();
+    this.#watch.destroy();
+    this.api.queryClient.removeQueries({
+      queryKey: [...this.#queryKey, "listing"],
+      exact: true,
+    });
     void this.api.queryClient.cancelQueries({
       queryKey: this.#queryKey,
       exact: true,

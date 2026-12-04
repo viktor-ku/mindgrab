@@ -10,6 +10,8 @@ import { press } from "./press";
 export function Outline(props: {
   roots: readonly MindMapNode[];
   text: (id: string) => string;
+  // Said after an idea's text, such as that it stands for another map.
+  cue?: (id: string) => string;
   selectedId?: string;
   collapsed: ReadonlySet<string>;
   // `pointer` when a row was clicked; keyboard movement reports `keyboard`.
@@ -89,6 +91,8 @@ export function Outline(props: {
         break;
       case "Enter":
       case "F2":
+        // Ctrl/Cmd+Enter is the map's: it opens a map idea's map.
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) return;
         if (item) props.onEdit(item.id);
         break;
       default:
@@ -110,7 +114,7 @@ export function Outline(props: {
             aria-level={branch.level}
             aria-selected={selected()}
             aria-expanded={children().length ? open() : undefined}
-            aria-label={props.text(node.id).trim() || "New idea"}
+            aria-label={`${props.text(node.id).trim() || "New idea"}${props.cue?.(node.id) ?? ""}`}
             data-outline-id={node.id}
             tabIndex={
               selected() || (!props.selectedId && node === props.roots[0])

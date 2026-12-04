@@ -21,8 +21,46 @@ use tokio::sync::Mutex;
 
 pub const SESSION_COOKIE: &str = "PHPSESSID";
 const STATE_COOKIE: &str = "PHPLOGINID";
-const LOCAL_USER_ID: &str = "local_boba_tee";
+/// The accounts local development sign-in offers: its `account` query
+/// parameter names one (key, provider ID, email, first and last name), Boba
+/// Tee when it names none.
+const LOCAL_ACCOUNTS: [(&str, &str, &str, &str, &str); 3] = [
+    (
+        "boba",
+        "local_boba_tee",
+        "boba.tee@mindgrab.test",
+        "Boba",
+        "Tee",
+    ),
+    (
+        "mochi",
+        "local_mochi_bun",
+        "mochi.bun@mindgrab.test",
+        "Mochi",
+        "Bun",
+    ),
+    (
+        "taro",
+        "local_taro_pie",
+        "taro.pie@mindgrab.test",
+        "Taro",
+        "Pie",
+    ),
+];
 const LOCAL_TOKEN: &str = "local-development";
+/// The local account a sign-in's `account` parameter names.
+fn local_account(
+    key: Option<&str>,
+) -> Option<&'static (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+)> {
+    let key = key.unwrap_or("boba");
+    LOCAL_ACCOUNTS.iter().find(|account| account.0 == key)
+}
 /// How long a request waits for another one to finish refreshing its session.
 const REFRESH_WAIT: Duration = Duration::from_secs(10);
 /// A refresh leases its session this long, and gives up well before that: one
@@ -274,8 +312,25 @@ impl Auth {
         }
         response.json().await.map_err(|_| ApiError::unavailable())
     }
-    pub async fn start(&self, headers: &HeaderMap) -> Result<Response> {
+    pub async fn start(&self, headers: &HeaderMap, query: Option<&str>) -> Result<Response> {
         self.config.same_origin(headers)?;
+        // Local development signs in as the account the query names.
+        let account = if self.config.auth_mode == AuthMode::Local {
+            let key = query.and_then(|query| {
+                reqwest::Url::parse(&format!("http://localhost/?{query}"))
+                    .ok()?
+                    .query_pairs()
+                    .find(|(k, _)| k == "account")
+                    .map(|(_, v)| v.into_owned())
+            });
+            Some(
+                local_account(key.as_deref())
+                    .ok_or_else(ApiError::invalid)?
+                    .0,
+            )
+        } else {
+            None
+        };
         let nonce = session_id();
         let verifier = token();
         let mut tx = self.pool.begin().await?;
@@ -296,8 +351,11 @@ impl Auth {
         tx.commit().await?;
         if self.config.auth_mode == AuthMode::Local {
             let mut url = reqwest::Url::parse(&self.config.redirect_uri).unwrap();
-            url.query_pairs_mut()
-                .extend_pairs([("state", nonce.as_str()), ("code", &hash(&verifier))]);
+            url.query_pairs_mut().extend_pairs([
+                ("state", nonce.as_str()),
+                ("code", &hash(&verifier)),
+                ("account", account.unwrap_or("boba")),
+            ]);
             return Ok(redirect(
                 url.as_str(),
                 vec![cookie(&self.config, STATE_COOKIE, &nonce, 600)],
@@ -329,7 +387,7 @@ impl Auth {
             .query_pairs()
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect();
-        for key in ["code", "state", "error"] {
+        for key in ["code", "state", "error", "account"] {
             if pairs.iter().filter(|(k, _)| k == key).count() > 1 {
                 return Err(ApiError::invalid());
             }
@@ -358,19 +416,21 @@ impl Auth {
             if code != hash(&verifier) {
                 return Err(ApiError::unauthorized());
             }
+            let (_, id, email, first, last) =
+                *local_account(get("account")).ok_or_else(ApiError::unauthorized)?;
             (
                 Authentication {
                     user: ProviderUser {
-                        id: LOCAL_USER_ID.into(),
-                        email: "boba.tee@mindgrab.test".into(),
-                        first_name: Some("Boba".into()),
-                        last_name: Some("Tee".into()),
+                        id: id.into(),
+                        email: email.into(),
+                        first_name: Some(first.into()),
+                        last_name: Some(last.into()),
                     },
                     access_token: LOCAL_TOKEN.into(),
                     refresh_token: LOCAL_TOKEN.into(),
                 },
                 Claims {
-                    sub: LOCAL_USER_ID.into(),
+                    sub: id.into(),
                     sid: format!("local_{}", token()),
                     exp: now() + 2592000,
                     client_id: String::new(),
@@ -486,7 +546,9 @@ impl Auth {
     /// `None` while another request refreshes the session.
     async fn validate(&self, browser_hash: &str, session: Session) -> Result<Option<User>> {
         if self.config.auth_mode == AuthMode::Local {
-            if session.user.external_id != LOCAL_USER_ID
+            if !LOCAL_ACCOUNTS
+                .iter()
+                .any(|account| account.1 == session.user.external_id)
                 || !session.provider_session.starts_with("local_")
                 || session.access_token != LOCAL_TOKEN
                 || session.refresh_token != LOCAL_TOKEN
