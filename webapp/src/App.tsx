@@ -884,10 +884,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             message: `Changes to “${truncate(name, 24)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
           });
         },
-        // A new name being typed is a change, kept with the map's copy.
+        // A new name being typed is a change, kept with the map's copy, as
+        // is an idea being written.
         drafting: () => {
           const name = projectNameDraft()?.trim();
-          return !!name && name !== view().name();
+          return (!!name && name !== view().name()) || typedSinceWriting();
         },
       },
     );
@@ -1377,7 +1378,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // an Enter meant for what was there makes no idea in what replaced it.
   let takenAt = Number.NEGATIVE_INFINITY;
   let takingMap = false;
+  // Whether the next switch from a blank map follows another tab's sign-in.
+  let switchTakesMap = false;
   async function performAccountChanged(state: SessionState) {
+    switchTakesMap = false;
     if (disposed) return;
     setAccount(state);
     const nextUserId = state.user?.id;
@@ -1436,16 +1440,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         void retireWorkspace(previousRepository);
       keepAnonymous(previousOwner);
       watchCatalog(nextRepository);
+      // A blank map gives way to the account's newest from under the keys.
+      if (state.elsewhere) switchTakesMap = true;
       await settleSignIn(nextRepository);
       if (repository === nextRepository && !disposed) {
         startCloud();
         void refreshClaims();
+        announceOtherTab(state);
       }
       return;
     }
-    // Another tab signed out or in as someone else: the map goes from under
-    // the keys, and an Enter meant for it makes nothing in the next one.
-    if (previousHandle) takingMap = true;
     finishWriting();
     finishProjectName();
     handleRepository = nextRepository;
@@ -1459,6 +1463,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       edited &&
       !!nextUserId &&
       previousRepository.scope.namespace === ANONYMOUS_NAMESPACE;
+    // Another tab signed out or in: the map goes from under the keys, and an
+    // Enter meant for it makes nothing in the next one. Only an edited
+    // placeholder stays, carried into the account.
+    if (!followsSignIn && (previousHandle || state.elsewhere)) takingMap = true;
     const leftBehind =
       edited && !followsSignIn
         ? saveDraft(previousRepository.scope, doc().id, doc().snapshot())
@@ -1499,15 +1507,21 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (repository === nextRepository && !disposed) {
       startCloud();
       void refreshClaims();
-      // This tab's own sign-in or sign-out reloads the page, so a change
-      // that finds a map open here came from another tab.
-      if (previousHandle && (state.status === "anonymous" || nextUserId))
-        showNotice({
-          message: nextUserId
-            ? `Signed in as ${truncate(state.user?.name || state.user?.email || "another account", 40)} in another tab`
-            : "Signed out in another tab",
-        });
+      announceOtherTab(state);
     }
+  }
+  // A sign-in or sign-out in another tab, said here. It replaces an older
+  // such notice.
+  function announceOtherTab(state: SessionState) {
+    if (!state.elsewhere) return;
+    // A sign-in arrives first as a session still being checked.
+    const user = state.status !== "expired" && state.user;
+    if (!user && state.status !== "anonymous") return;
+    showNotice({
+      message: user
+        ? `Signed in as ${truncate(user.name || user.email || "another account", 40)} in another tab`
+        : "Signed out in another tab",
+    });
   }
 
   function until(ready: () => boolean) {
@@ -1580,6 +1594,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // between two keystrokes rather than never: a refusal while the user is
   // typing is retried at the next pause, as the swap does.
   async function performSwitch(ids: string[]) {
+    const takes = switchTakesMap;
+    switchTakesMap = false;
     const owner = repository;
     const source = anonymousRepo();
     const seed = activeHandle;
@@ -1599,7 +1615,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       }
       // activate closes the handle itself when it refuses.
-      if (await activate(handle, owner, { unless: pristineUnless })) return;
+      takingMap = takes;
+      try {
+        if (await activate(handle, owner, { unless: pristineUnless })) return;
+      } finally {
+        takingMap = false;
+      }
     }
   }
 
@@ -2539,6 +2560,25 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   });
   const [colorScope, setColorScope] = createSignal<ColorScope>("node");
   const [writing, setWriting] = createSignal(false);
+  // The idea being written and its text when writing started. Its letters
+  // reach the map as they are typed, often the cloud too, but until writing
+  // ends they are a change in progress, kept if the map goes elsewhere.
+  let writingFrom: { id: string; text: string } | undefined;
+  createEffect(
+    on(
+      () => (writing() ? selectedId() : undefined),
+      (id) => {
+        writingFrom = id
+          ? { id, text: untrack(() => view().text(id)) }
+          : undefined;
+      },
+    ),
+  );
+  const typedSinceWriting = () =>
+    !!writingFrom &&
+    writing() &&
+    selectedId() === writingFrom.id &&
+    view().text(writingFrom.id) !== writingFrom.text;
   const [contextMenu, setContextMenu] = createSignal<
     ContextMenuState | undefined
   >();

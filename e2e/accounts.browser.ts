@@ -1046,6 +1046,35 @@ test("text being typed in a map deleted on another device is kept, to the last l
   );
 });
 
+test("an idea being written in a map deleted on another device is kept, though its letters reached the cloud", async () => {
+  const { recipes } = await linkedMaps();
+  await openAccountMap(recipes);
+  await addChild("Soups");
+  await page.keyboard.press("Escape");
+  await page.locator("[data-node-id]", { hasText: "Soups" }).dblclick();
+  const editor = page.getByRole("textbox", { name: "Node text" });
+  await editor.waitFor();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" and stews");
+  await eventually(
+    async () =>
+      backend.projects
+        .get(recipes)
+        ?.doc.view()
+        .nodes.some((node) => node.text === "Soups and stews") ?? false,
+    "the letters to reach the cloud",
+  );
+  await cloudSaved();
+  backend.deleteElsewhere(recipes);
+  await refreshAccount();
+  await keptNotice().waitFor();
+  expect(await call("id")).not.toBe(recipes);
+  expect(await editor.inputValue()).toBe("Soups and stews");
+  await page.keyboard.type("!");
+  await page.keyboard.press("Escape");
+  expect(await shownTexts()).toContain("Soups and stews!");
+});
+
 test("a map kept out of the cloud on another device stays here", async () => {
   const { recipes } = await linkedMaps();
   // That device tells the account before it deletes the cloud copy.
@@ -1463,6 +1492,51 @@ test("signing out in another tab says so here, and an Enter typed for the map it
   await page.keyboard.type("x");
   await page.waitForTimeout(300);
   expect(await shownTexts()).toEqual(before);
+});
+
+test("signing back in in another tab says so here, and keys typed as the account's map comes back make nothing", async () => {
+  await login();
+  await rename("Typing here");
+  await cloudSaved();
+  const other = await context.newPage();
+  await other.goto(appUrl);
+  await ready(other);
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await signOut(other);
+  const notice = (text: string) =>
+    page.locator(".notice").getByText(text, { exact: true });
+  await notice("Signed out in another tab").waitFor();
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await eventually(
+    async () => (await name.inputValue()) !== "Typing here",
+    "a blank map, signed out",
+  );
+  // Someone at the blank map, its central idea selected.
+  await page.locator("[data-node-id]").first().click();
+  backend.nextUser = A;
+  await other.getByRole("button", { name: /Sign in/ }).click();
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await notice(`Signed in as ${A.name} in another tab`).waitFor();
+  expect(await notice("Signed out in another tab").count()).toBe(0);
+  // The keys of someone still at the blank map land as the account's map
+  // takes its place, and make nothing there.
+  await eventually(
+    async () => (await name.inputValue()) === "Typing here",
+    "the account's map to come back",
+  );
+  const before = await shownTexts();
+  expect(
+    await page.evaluate(() =>
+      document.activeElement?.classList.contains("map-canvas"),
+    ),
+  ).toBe(true);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("x");
+  await page.waitForTimeout(300);
+  expect(await shownTexts()).toEqual(before);
+  expect(await page.getByRole("textbox", { name: "Node text" }).count()).toBe(
+    0,
+  );
 });
 
 test("anonymous projects with cloud saving off migrate locally without ever being uploaded", async () => {
