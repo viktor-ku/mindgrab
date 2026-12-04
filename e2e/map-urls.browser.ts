@@ -448,6 +448,12 @@ test("Left Arrow from a map in Open map goes back up to Open map", async () => {
   expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
     true,
   );
+  // Right from Open map goes into the list, as into a submenu.
+  await page.keyboard.press("ArrowRight");
+  await page.locator("#saved-projects").waitFor();
+  await page.waitForFunction(() =>
+    document.getElementById("saved-projects")?.contains(document.activeElement),
+  );
 });
 
 test("the trail to a map deleted in another tab says so, and stays put", async () => {
@@ -1071,6 +1077,8 @@ test("a Retry that fails again keeps the keys on Retry throughout", async () => 
     'button[aria-disabled="true"][title="Check linked maps again"]',
   );
   expect(await onRetry()).toBe(true);
+  // The check is said, so failing again is said again.
+  await page.getByText("Checking linked maps…").waitFor();
   await page.waitForSelector(
     'button[aria-disabled="false"][title="Check linked maps again"]',
     {
@@ -1107,6 +1115,40 @@ test("Esc on a shared map's Open map button hands the keys to the map", async ()
   await page.waitForFunction(() =>
     document.activeElement?.classList.contains("map-canvas"),
   );
+});
+
+test("an idea Tab reaches off screen in a shared map comes into view", async () => {
+  await sharedMaps();
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  // The map scrolled well away, as a large one is.
+  await page.mouse.move(600, 400);
+  await page.mouse.wheel(0, 3000);
+  await page.waitForTimeout(300);
+  const offScreen = () =>
+    page.evaluate(() => {
+      const room = document
+        .querySelector(".map-canvas")
+        ?.getBoundingClientRect();
+      if (!room) return [];
+      return [...document.querySelectorAll<HTMLElement>("[data-node-id]")]
+        .filter((card) => {
+          const box = card.getBoundingClientRect();
+          return (
+            box.left < room.left ||
+            box.right > room.right ||
+            box.top < room.top ||
+            box.bottom > room.bottom
+          );
+        })
+        .map((card) => card.dataset.nodeId ?? "");
+    });
+  const [away] = await offScreen();
+  expect(away).toBeTruthy();
+  await page.locator(`[data-node-id="${away}"] button`).first().focus();
+  await page.waitForTimeout(400);
+  expect(await offScreen()).not.toContain(away);
 });
 
 test("an open the shared viewer moved on from no longer shows as opening", async () => {
@@ -1157,4 +1199,63 @@ test("keys reach a shared map at once after Ctrl+Enter and after Back", async ()
   // So Ctrl+Enter opens the selected idea's map again, with no click first.
   await page.keyboard.press("ControlOrMeta+Enter");
   await sharedAt("recipes-link");
+});
+
+test("the open map and the one before it deleted in another tab go back to the map before both", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await openMap(recipes);
+  const stock = await addChild(await rootId(), "Stock");
+  await node(stock).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await picker()
+    .getByRole("option", { name: /^New map “Stock”/ })
+    .click();
+  await page.waitForSelector(
+    `[data-node-id="${stock}"][data-map-link="ready"]`,
+  );
+  // The newest map is another, so landing on Home is not mere chance.
+  await newMap("Pantry");
+  await openMap(home);
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await node(stock).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    recipes,
+  );
+  await ready();
+  const stockMap = await call("projectId");
+
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  const deleteThere = async (id: string) => {
+    await other.goto(harnessUrl(`?map=${id}`));
+    await other.waitForSelector('[data-storage-ready="true"]');
+    await other.waitForFunction(
+      (map) => window.harness.projectId() === map,
+      id,
+    );
+    await other.getByRole("button", { name: "Project menu" }).click();
+    await other.getByRole("menuitem", { name: "Delete map…" }).click();
+    await other
+      .getByRole("dialog", { name: /Delete/ })
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await other.waitForFunction(
+      (map) => window.harness.projectId() !== map,
+      id,
+    );
+  };
+  await deleteThere(recipes);
+  await deleteThere(stockMap);
+  await other.close();
+
+  await opened(home);
+  await notice("“Stock” and “Recipes” were deleted. Opened “Home”").waitFor();
+  await addressShows(home);
+  expect(await trail().count()).toBe(0);
 });

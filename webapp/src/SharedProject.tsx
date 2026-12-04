@@ -293,11 +293,15 @@ export function SharedProject(props: { token: string }) {
   );
   // A control that takes itself away (Retry once it worked, Open map when
   // Esc clears the selection, Expand) hands the keys to the map.
-  const keepFocus = () =>
-    requestAnimationFrame(() => {
+  const keepFocus = () => {
+    const refocus = () => {
       if (document.activeElement === document.body)
         canvas.focus({ preventScroll: true });
-    });
+    };
+    // At once when the control has gone already, else once it has.
+    queueMicrotask(refocus);
+    requestAnimationFrame(refocus);
+  };
   const followableMaps = createMemo(
     () =>
       new Map((followable.data?.maps ?? []).map((map) => [map.projectId, map])),
@@ -875,6 +879,25 @@ export function SharedProject(props: { token: string }) {
           openShared(map);
         }
       }}
+      // An idea Tab reaches off screen comes into view: the canvas clips,
+      // so the browser would not scroll to it.
+      onFocusIn={(e) => {
+        const card =
+          e.target instanceof Element
+            ? e.target.closest<HTMLElement>("[data-node-id]")
+            : null;
+        const id = card?.dataset.nodeId;
+        if (!card || !id) return;
+        const box = card.getBoundingClientRect();
+        const room = canvas.getBoundingClientRect();
+        if (
+          box.left < room.left ||
+          box.right > room.right ||
+          box.top < room.top ||
+          box.bottom > room.bottom
+        )
+          centerOn(id);
+      }}
       class="map-canvas overflow-clip w-screen h-screen text-stone-900 relative touch-none select-none outline-none"
       style={{ cursor: panning() ? "grabbing" : "grab" }}
     >
@@ -1053,7 +1076,13 @@ export function SharedProject(props: { token: string }) {
                 class="flex shrink-0 items-center gap-1 px-1 text-[11px] text-stone-500"
               >
                 {/* A phone keeps the room for Retry, which says the rest. */}
-                <span class="max-sm:sr-only">Couldn’t check linked maps.</span>
+                {/* Says when a check is on, so one that fails again is
+                    announced again. */}
+                <span class="max-sm:sr-only">
+                  {followable.isFetching
+                    ? "Checking linked maps…"
+                    : "Couldn’t check linked maps."}
+                </span>
                 <button
                   type="button"
                   class="min-h-8 rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 aria-disabled:opacity-50 max-sm:min-h-10"
@@ -1101,7 +1130,7 @@ export function SharedProject(props: { token: string }) {
               {(map) => (
                 <button
                   type="button"
-                  class="map-control inline-flex shrink-0 items-center gap-1.5"
+                  class="map-control inline-flex shrink-0 items-center justify-center gap-1.5 max-sm:min-h-10 max-sm:min-w-10"
                   title={`Open “${map().name?.trim() || "this map"}” (${MOD_LABEL}Enter)`}
                   aria-busy={openingMap() === map().token}
                   {...press(() => openShared(map()))}

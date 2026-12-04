@@ -5154,6 +5154,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const target = repository;
     const label = truncate(name, 40);
     let keptName: string | undefined;
+    // Gone back past other deleted maps, whose open says them all.
+    let walkedBack = false;
     try {
       // Marked before anything else is awaited, and before the dialog goes,
       // so a tab closed as soon as it is gone has still deleted the map.
@@ -5186,6 +5188,39 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         trailBack();
         await until(() => doc().id !== id || late());
         clearTimeout(timer);
+      } else if (
+        !kept &&
+        doc().id === id &&
+        step &&
+        entryTrail().at(-1) === step.key &&
+        router.history.canGoBack()
+      ) {
+        // The map it came from went too: Back goes on past that one as well,
+        // to the latest map along the trail still here, saying each deleted.
+        const trail = mapTrail();
+        let earlier: MapTrailStep | undefined;
+        for (const candidate of trail.slice(0, -1).reverse())
+          if (
+            await candidate.owner.hasProject(candidate.from).catch(() => false)
+          ) {
+            earlier = candidate;
+            break;
+          }
+        if (earlier && doc().id === id) {
+          const [late, setLate] = createSignal(false);
+          const timer = setTimeout(() => setLate(true), 3000);
+          if (elsewhere) unselectedReturn = earlier.key;
+          const deleted = `“${label}”`;
+          passedDeleted = {
+            names: [deleted],
+            message: `${deleted} was deleted`,
+            at: Date.now(),
+          };
+          walkedBack = true;
+          router.history.back();
+          await until(() => doc().id !== id || late());
+          clearTimeout(timer);
+        }
       }
       if (kept && doc().id === id) {
         const handle = await owner.open(kept).catch(() => undefined);
@@ -5250,16 +5285,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       // Only the switch this delete made counts as taken.
       takingMap = false;
     }
-    showNotice({
-      message:
-        elsewhere === "device"
-          ? keptName
-            ? `“${truncate(name, 24)}” was deleted on another device. Your changes are in a copy, “${keptLabel(keptName)}”.`
-            : `“${label}” was deleted on another device`
-          : elsewhere
-            ? `“${label}” was deleted in another tab`
-            : `Deleted “${label}”`,
-    });
+    if (!walkedBack || doc().id === id)
+      showNotice({
+        message:
+          elsewhere === "device"
+            ? keptName
+              ? `“${truncate(name, 24)}” was deleted on another device. Your changes are in a copy, “${keptLabel(keptName)}”.`
+              : `“${label}” was deleted on another device`
+            : elsewhere
+              ? `“${label}” was deleted in another tab`
+              : `Deleted “${label}”`,
+      });
     if (elsewhere || owner.scope.namespace === ANONYMOUS_NAMESPACE) return;
     try {
       await cloud?.deleteCloudCopies();
@@ -6949,11 +6985,25 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         aria-expanded={showLoad()}
         aria-controls="saved-projects"
         {...press(() => (showLoad() ? setShowLoad(false) : void openLoad()))}
-        // Right opens the list of maps and Left closes it, as for a submenu.
+        // Right opens the list of maps and goes into it (its filter, when it
+        // has one), and Left closes it, as for a submenu.
         onKeyDown={(e) => {
           if (e.key === "ArrowRight" && !showLoad()) {
             e.preventDefault();
-            void openLoad();
+            const menu = e.currentTarget.parentElement;
+            if (loadMutation.isPending) return;
+            loadMutation
+              .mutateAsync()
+              .then(() =>
+                requestAnimationFrame(() =>
+                  menu
+                    ?.querySelector<HTMLElement>(
+                      '[aria-label="Filter maps"], #saved-projects button',
+                    )
+                    ?.focus(),
+                ),
+              )
+              .catch(() => {});
           } else if (e.key === "ArrowLeft" && showLoad()) {
             e.preventDefault();
             setShowLoad(false);
