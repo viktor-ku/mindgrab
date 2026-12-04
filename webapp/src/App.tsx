@@ -1422,6 +1422,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       takenAt = performance.now();
       finishLinking();
     }
+    // So do the Share and Delete dialogs, which would act on the old
+    // account's map, or hold back the map that takes its place.
+    if (state.elsewhere)
+      batch(() => {
+        setShowShare(false);
+        setDeleteOpen(false);
+      });
     activation++;
     // Ends a new browser's cloud lookup and a running migration when their
     // account leaves; a key change alone would not stop them.
@@ -1615,6 +1622,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // between two keystrokes rather than never: a refusal while the user is
   // typing is retried at the next pause, as the swap does.
   async function performSwitch(ids: string[]) {
+    // Asked for within the window, the swap takes the map from under the
+    // keys however long a dialog holds it back.
+    const taking = performance.now() < switchTakesUntil;
     const owner = repository;
     const source = anonymousRepo();
     const seed = activeHandle;
@@ -1634,7 +1644,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       }
       // activate closes the handle itself when it refuses.
-      takingMap = performance.now() < switchTakesUntil;
+      takingMap = taking || performance.now() < switchTakesUntil;
       try {
         if (await activate(handle, owner, { unless: pristineUnless })) {
           switchTakesUntil = Number.NEGATIVE_INFINITY;

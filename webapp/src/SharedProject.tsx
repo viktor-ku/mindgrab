@@ -148,9 +148,13 @@ export function SharedProject(props: { token: string }) {
   const shown = createReplaceableProjectView();
   function replace(next?: ProjectDocument) {
     const previous = untrack(doc);
+    // An idea or its Open map that the owner deleted takes the keys with
+    // it: the map keeps them.
+    const held = canvas?.contains(document.activeElement);
     shown.show(next);
     setDoc(next);
     if (previous && previous !== next) previous.destroy();
+    if (held && next) keepFocus();
   }
   onCleanup(() => replace(undefined));
 

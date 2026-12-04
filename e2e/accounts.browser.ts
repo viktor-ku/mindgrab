@@ -1419,6 +1419,35 @@ test("a backup of a map the account keeps out of the cloud on another device imp
   expect(cloudLink(home)).toBe(offline);
 });
 
+test("signing in with a backup of a map the account keeps out of the cloud on another device leaves that map out", async () => {
+  const kept = crypto.randomUUID();
+  // The account's other device keeps this map out of the cloud: its cloud
+  // copy went, and the account's preferences say so.
+  backend.deleted.set(kept, A.id);
+  const key = preferenceKey({
+    scope: "map",
+    projectId: kept,
+    name: "saveInCloud",
+  });
+  backend
+    .preferencesOf(A.id)
+    .set(key, preferenceRow("map", kept, "saveInCloud", false));
+  expect(await upload(backup(kept, "Secret"), false)).toBe(kept);
+  await login();
+  await claimed(kept);
+  const copy = (await call("catalog", "anonymous", true)).find(
+    (entry) => entry.id === kept,
+  )?.claim?.targetId;
+  expect(copy).toBeDefined();
+  expect(copy).not.toBe(kept);
+  await cloudSaved();
+  // The other device's map stays out of the cloud.
+  expect(backend.preferencesOf(A.id).get(key)).toEqual(
+    preferenceRow("map", kept, "saveInCloud", false),
+  );
+  expect(backend.projects.has(kept)).toBe(false);
+});
+
 test("a map deleted on another device leaves this one within seconds, though it isn't open", async () => {
   const { recipes, home } = await linkedMaps();
   backend.deleteElsewhere(recipes);
@@ -1644,6 +1673,39 @@ test("a picker open as another tab signs in closes, and makes no map in the acco
   expect(await page.getByText("Made the map", { exact: false }).count()).toBe(
     0,
   );
+});
+
+test("a Share dialog open as another tab signs in closes, and keys pressed long after make nothing", async () => {
+  await login();
+  await rename("Pantry");
+  await cloudSaved();
+  const other = await context.newPage();
+  await other.goto(appUrl);
+  await ready(other);
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await signOut(other);
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await eventually(
+    async () => (await name.inputValue()) !== "Pantry",
+    "a blank map, signed out",
+  );
+  await page.waitForTimeout(1600);
+  await projectMenu("Share link");
+  const dialog = page.getByRole("dialog", { name: /Share/ });
+  await dialog.waitFor();
+  backend.nextUser = A;
+  await other.getByRole("button", { name: /Sign in/ }).click();
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await dialog.waitFor({ state: "hidden" });
+  await eventually(
+    async () => (await name.inputValue()) === "Pantry",
+    "the account's map",
+  );
+  const before = await shownTexts();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(300);
+  expect(await shownTexts()).toEqual(before);
 });
 
 test("anonymous projects with cloud saving off migrate locally without ever being uploaded", async () => {

@@ -1608,3 +1608,44 @@ test("a map deleted in a tab closed at once, then the open map deleted, goes bac
   await notice("“Stock” and “Recipes” were deleted. Opened “Home”").waitFor();
   await addressShows(home);
 });
+
+test("an idea with the keys in a shared map, deleted by its owner, leaves them with the map", async () => {
+  await sharedMaps();
+  let deleted = false;
+  await page.route(/\/api\/getSharedProject\.php$/, (route) => {
+    const { token } = route.request().postDataJSON() as { token: string };
+    if (token !== "home-link" || !deleted) return route.fallback();
+    // The owner deleted Cooking.
+    const home = createProjectDocument(
+      "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b",
+      "Home",
+      { text: "Home" },
+    );
+    createChild(home, home.view().nodes[0].id, {
+      text: "Secret",
+      map: "3c3c3c3c-3c3c-4c3c-8c3c-3c3c3c3c3c3c",
+    });
+    return route.fulfill({
+      json: {
+        projectId: home.id,
+        name: "Home",
+        revision: "2",
+        encoding: "loro-snapshot",
+        data: Buffer.from(home.snapshot()).toString("base64"),
+      },
+    });
+  });
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  await idea("Cooking").click();
+  const open = page.getByRole("button", { name: "Open map" });
+  await open.focus();
+  deleted = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await idea("Cooking").waitFor({ state: "detached" });
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("map-canvas"),
+  );
+});

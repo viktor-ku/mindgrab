@@ -228,6 +228,8 @@ export async function claimAnonymousProjects(
   // one of their ids would succeed, as it is the account's own, and the copy
   // would merge into that map; such an id is taken like another account's.
   let inCloud: Promise<Set<string>> | undefined;
+  const keptOut = async (id: string) =>
+    Object.keys((await destination.preferences.levels(id)).map).length > 0;
   const cloudHas = async (id: string) => {
     inCloud ??= api
       .list(signal)
@@ -333,7 +335,10 @@ export async function claimAnonymousProjects(
         );
         signal.throwIfAborted();
         // A copy this claim made already, cut short, is taken up again.
-        const inAccount = !ours && (await cloudHas(targetId));
+        // The account's map under this id may be kept out of the cloud on
+        // another device: its own preferences say it is there.
+        const inAccount =
+          !ours && ((await cloudHas(targetId)) || (await keptOut(targetId)));
         held ||= inAccount;
         if (
           inAccount ||
@@ -362,16 +367,6 @@ export async function claimAnonymousProjects(
           if (view !== undefined)
             await destination.setPreference(`project/${targetId}/view`, view);
           signal.throwIfAborted();
-          // The copy belongs to the account, so what the map used, such as
-          // its colors or staying out of the cloud, becomes the account's for
-          // it, even where it came from the preferences for all maps here.
-          await copyMapPreferences(
-            source.preferences,
-            entry.id,
-            destination.preferences,
-            targetId,
-          );
-          signal.throwIfAborted();
           // A cloud-off map migrates locally only: the copy keeps cloud saving
           // off, so sync never uploads it. A cloud-on map is
           // registered before release, so a UUID owned elsewhere is rerouted
@@ -399,6 +394,19 @@ export async function claimAnonymousProjects(
             signal.throwIfAborted();
             await destination.markRegistered(targetId);
           }
+          signal.throwIfAborted();
+          // The copy belongs to the account, so what the map used, such as
+          // its colors or staying out of the cloud, becomes the account's for
+          // it, even where it came from the preferences for all maps here.
+          // Only once its id is its own: the account's preferences under an
+          // id the cloud refused are another device's map's, such as staying
+          // out of the cloud.
+          await copyMapPreferences(
+            source.preferences,
+            entry.id,
+            destination.preferences,
+            targetId,
+          );
           signal.throwIfAborted();
           await destination.releaseClaim(targetId);
           // The other copies' links follow before this copy is marked
