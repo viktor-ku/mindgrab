@@ -285,7 +285,9 @@ export function SharedProject(props: { token: string }) {
         failures < QUICK_RETRIES &&
         error instanceof SharedProjectError &&
         error.kind === "retry",
-      retryDelay: saveRetryDelay,
+      // Quicker than a save's: a pressed Retry waits on these before it
+      // says the check failed again.
+      retryDelay: (attempt: number) => 500 * 2 ** Math.min(attempt, 2),
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
     };
@@ -902,9 +904,18 @@ export function SharedProject(props: { token: string }) {
           else select(undefined);
           keepFocus();
         }
-        // Opens the selected idea's map, as in the editor, when viewers may.
-        const map = selectedMap();
-        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && map) {
+        // Opens the idea's map, as in the editor, when viewers may: the
+        // card that has the keys, which it selects, or else the selected
+        // idea (from the Outline).
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          const card =
+            e.target instanceof Element
+              ? e.target.closest<HTMLElement>("[data-node-id]")
+              : null;
+          const id = card?.dataset.nodeId;
+          if (id && id !== selectedId()) select(id);
+          const map = selectedMap();
+          if (!map) return;
           e.preventDefault();
           openShared(map);
         }
@@ -920,7 +931,21 @@ export function SharedProject(props: { token: string }) {
         if (!card || !id) return;
         const box = card.getBoundingClientRect();
         const room = canvas.getBoundingClientRect();
+        // Or one the toolbars cover.
+        const covered = [
+          ...canvas.querySelectorAll<HTMLElement>("[data-toolbar]"),
+        ].some((bar) => {
+          const over = bar.getBoundingClientRect();
+          return (
+            over.width > 0 &&
+            over.left < box.right &&
+            over.right > box.left &&
+            over.top < box.bottom &&
+            over.bottom > box.top
+          );
+        });
         if (
+          covered ||
           box.left < room.left ||
           box.right > room.right ||
           box.top < room.top ||
@@ -1211,7 +1236,7 @@ export function SharedProject(props: { token: string }) {
             >
               <button
                 type="button"
-                class="map-control flex h-9 min-w-0 items-center gap-1.5"
+                class="map-control flex h-9 min-w-0 items-center gap-1.5 max-sm:h-10"
                 title={`Back to “${step().name}”, where this map was opened from`}
                 {...press(backAlongTrail)}
               >

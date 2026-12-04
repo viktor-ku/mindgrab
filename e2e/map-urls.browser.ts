@@ -473,9 +473,28 @@ test("Down from Open map's filter goes into the list, and Escape on it goes back
   expect(await filter.evaluate((el) => el === document.activeElement)).toBe(
     true,
   );
+  // Home and End on a map stay within the maps.
+  await page.keyboard.press("ArrowDown");
+  const rows = page.locator("#saved-projects button[data-map-id]");
+  await page.keyboard.press("End");
+  expect(
+    await rows.last().evaluate((el) => el === document.activeElement),
+  ).toBe(true);
+  await page.keyboard.press("Home");
+  expect(
+    await rows.first().evaluate((el) => el === document.activeElement),
+  ).toBe(true);
+  // Up from the filter goes on up to Open map, with the list still open.
+  const toggle = page.getByRole("menuitem", { name: "Open map" }).first();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
+    true,
+  );
+  await page.locator("#saved-projects").waitFor();
+  await filter.focus();
   await page.keyboard.press("Escape");
   await page.locator("#saved-projects").waitFor({ state: "hidden" });
-  const toggle = page.getByRole("menuitem", { name: "Open map" }).first();
   expect(await toggle.evaluate((el) => el === document.activeElement)).toBe(
     true,
   );
@@ -514,6 +533,53 @@ test("a map row with the keys in Open map, its map deleted in another tab, hands
   await page.waitForFunction(() =>
     document.getElementById("saved-projects")?.contains(document.activeElement),
   );
+});
+
+test("Open map's filter stays while it filters, as maps deleted in another tab bring the list down to six", async () => {
+  await twoMaps();
+  const gone: string[] = [];
+  for (const name of ["C", "D", "E", "F", "G", "H"]) {
+    const map = await newMap(name);
+    if (name === "D" || name === "E") gone.push(map.id);
+  }
+  await projectMenu("Open map");
+  const filter = page.getByRole("searchbox", { name: "Filter maps" });
+  await filter.fill("G");
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  for (const id of gone) {
+    await other.goto(harnessUrl(`?map=${id}`));
+    await other.waitForSelector('[data-storage-ready="true"]');
+    await other.waitForFunction(
+      (map) => window.harness.projectId() === map,
+      id,
+    );
+    await other.getByRole("button", { name: "Project menu" }).click();
+    await other.getByRole("menuitem", { name: "Delete map…" }).click();
+    await other
+      .getByRole("dialog", { name: /Delete/ })
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    await other.waitForFunction(
+      (map) => window.harness.projectId() !== map,
+      id,
+    );
+  }
+  await other.close();
+  // The list hears of both deletions.
+  await page.waitForTimeout(2000);
+  expect(await filter.isVisible()).toBe(true);
+  expect(await filter.inputValue()).toBe("G");
+  expect(await filter.evaluate((el) => el === document.activeElement)).toBe(
+    true,
+  );
+  // Once cleared and left, it goes.
+  await filter.fill("");
+  await page.keyboard.press("ArrowDown");
+  await filter.waitFor({ state: "detached" });
+  expect(
+    await page.locator("#saved-projects button[data-map-id]").count(),
+  ).toBe(6);
 });
 
 test("the trail to a map deleted in another tab says so, and stays put", async () => {
@@ -1137,7 +1203,9 @@ test("a Retry that fails again keeps the keys on Retry throughout", async () => 
     'button[aria-disabled="true"][title="Check linked maps again"]',
   );
   expect(await onRetry()).toBe(true);
-  // The check is said, so failing again is said again.
+  // The check is said, so failing again is said again, after a few
+  // seconds at most.
+  const asked = Date.now();
   await page.getByText("Checking linked maps…").waitFor();
   await page.waitForSelector(
     'button[aria-disabled="false"][title="Check linked maps again"]',
@@ -1145,6 +1213,7 @@ test("a Retry that fails again keeps the keys on Retry throughout", async () => 
       timeout: 20_000,
     },
   );
+  expect(Date.now() - asked).toBeLessThan(5000);
   expect(await onRetry()).toBe(true);
   // A click on Retry keeps it too.
   await retry.click();
@@ -1241,6 +1310,58 @@ test("an idea Tab reaches off screen in a shared map comes into view", async () 
   await page.locator(`[data-node-id="${away}"] button`).first().focus();
   await page.waitForTimeout(400);
   expect(await offScreen()).not.toContain(away);
+});
+
+test("an idea Tab reaches under a shared map's toolbar comes into view", async () => {
+  await sharedMaps();
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  const root = page.locator("[data-node-id]").first();
+  const toolbar = page.getByRole("region", { name: "Shared map" });
+  const covered = async () => {
+    const [card, bar] = await Promise.all([
+      root.boundingBox(),
+      toolbar.boundingBox(),
+    ]);
+    if (!card || !bar) return false;
+    return (
+      bar.x < card.x + card.width &&
+      bar.x + bar.width > card.x &&
+      bar.y < card.y + card.height &&
+      bar.y + bar.height > card.y
+    );
+  };
+  // The root dragged up under the toolbar, still on screen.
+  const card = await root.boundingBox();
+  const bar = await toolbar.boundingBox();
+  if (!card || !bar) throw new Error("no layout");
+  await page.mouse.move(card.x + card.width / 2, card.y + card.height + 40);
+  await page.mouse.down();
+  await page.mouse.move(
+    bar.x + bar.width / 2,
+    bar.y + bar.height / 2 + card.height + 40,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  expect(await covered()).toBe(true);
+  await root.locator("button").first().focus();
+  await page.waitForTimeout(400);
+  expect(await covered()).toBe(false);
+});
+
+test("Ctrl+Enter on a shared map's idea opens that idea's map, not the selected one's", async () => {
+  await sharedMaps();
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  // Another idea selected, and Cooking reached by keys, unselected.
+  await idea("Secret").click();
+  await idea("Cooking").locator("button").first().focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await sharedAt("recipes-link");
 });
 
 test("an open the shared viewer moved on from no longer shows as opening", async () => {
@@ -1453,6 +1574,78 @@ test("the open map and the one before it deleted in another tab go back past bot
   expect(await call("text", toHome)).toBe("To home");
 });
 
+test("Back past a map deleted in another tab, to an earlier visit of the open map, takes up that visit's trail", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  const linkTo = async (id: string, name: string) => {
+    await node(id).click();
+    await page.keyboard.press("Alt+l");
+    await picker().waitFor();
+    await page
+      .getByRole("combobox", { name: "Filter maps by name" })
+      .fill(name);
+    await picker()
+      .getByRole("option", { name: new RegExp(`^${name}`) })
+      .click();
+    await page.waitForSelector(`[data-node-id="${id}"][data-map-link="ready"]`);
+  };
+  await openMap(recipes);
+  const again = await addChild(await rootId(), "Home again");
+  await linkTo(again, "Home");
+  const start = await newMap("Start");
+  const toHome = await addChild(await rootId(), "To home");
+  await linkTo(toHome, "Home");
+  // Start → Home → Recipes → Home.
+  await node(toHome).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(home);
+  await ready();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  await node(again).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(home);
+  await ready();
+
+  const other = await context.newPage();
+  other.on("pageerror", (error) => errors.push(error));
+  await other.goto(harnessUrl(`?map=${recipes}`));
+  await other.waitForSelector('[data-storage-ready="true"]');
+  await other.waitForFunction(
+    (map) => window.harness.projectId() === map,
+    recipes,
+  );
+  await other.getByRole("button", { name: "Project menu" }).click();
+  await other.getByRole("menuitem", { name: "Delete map…" }).click();
+  await other
+    .getByRole("dialog", { name: /Delete/ })
+    .getByRole("button", { name: "Delete map", exact: true })
+    .click();
+  await other.waitForFunction(
+    (map) => window.harness.projectId() !== map,
+    recipes,
+  );
+  await other.close();
+  await page.waitForTimeout(500);
+
+  // Back skips Recipes to the first visit of Home, as it was left.
+  await page.goBack();
+  await notice("“Recipes” was deleted").waitFor();
+  await page.waitForTimeout(500);
+  expect(await call("projectId")).toBe(home);
+  await trail().waitFor();
+  expect(await trail().textContent()).toContain("Start");
+  await selectedIs(idea);
+  // Its trail leads where Back does, saying nothing more of Recipes.
+  await page.waitForTimeout(1600);
+  await trail().getByRole("button").click();
+  await opened(start.id);
+  await page.waitForTimeout(300);
+  expect(await page.getByText(/Recipes.*Opened “Start”/).count()).toBe(0);
+  await addressShows(start.id);
+});
+
 test("a map on the trail chosen from Open map has no trail that disagrees with Back", async () => {
   const { recipes, home, idea } = await twoMaps();
   await node(idea).click();
@@ -1481,12 +1674,19 @@ test("a map on the trail chosen from Open map has no trail that disagrees with B
   await openMap(recipes);
   await opened(recipes);
   expect(await trail().count()).toBe(0);
+  await page.waitForTimeout(300);
   // Back goes to the map it was chosen from, and that map's way back is
   // still there.
   await page.goBack();
   await opened(stockMap);
   await trail().waitFor();
   expect(await trail().textContent()).toContain("Recipes");
+  // Forward to it again brings back no trail from the earlier visit.
+  await page.goForward();
+  await opened(recipes);
+  await ready();
+  await page.waitForTimeout(500);
+  expect(await trail().count()).toBe(0);
   void home;
 });
 

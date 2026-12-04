@@ -3175,7 +3175,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       'button[aria-label="Project menu"]',
     );
   const [mapFilter, setMapFilter] = createSignal("");
-  createEffect(on(showLoad, () => setMapFilter(""), { defer: true }));
+  // The filter shows for more than six maps, and stays while it filters or
+  // has the keys, as maps deleted elsewhere bring the list down to six.
+  const [filterHasKeys, setFilterHasKeys] = createSignal(false);
+  createEffect(
+    on(
+      showLoad,
+      () =>
+        batch(() => {
+          setMapFilter("");
+          setFilterHasKeys(false);
+        }),
+      { defer: true },
+    ),
+  );
   // Newest first; the filter matches names ignoring case.
   const listedProjects = createMemo(() => {
     const query = mapFilter().trim().toLowerCase();
@@ -3950,25 +3963,23 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   const trailSteps = new Map<string, MapTrailStep>();
   // A map chosen from the Open map list, which no trail step led to.
   let openedOffTrail: string | undefined;
-  createEffect(
-    on(
-      () => doc().id,
-      (id) => {
-        // Even one the trail passed through: its way back would name an
-        // earlier map while Back, like the trail button, goes to the map it
-        // was chosen from.
-        const off = openedOffTrail === id;
-        openedOffTrail = undefined;
-        setMapTrail((trail) => {
-          if (off) return trail.length ? [] : trail;
-          let end = trail.length;
-          while (end && trail[end - 1].to !== id) end--;
-          return end === trail.length ? trail : trail.slice(0, end);
-        });
-      },
-      { defer: true },
-    ),
-  );
+  // The trail, up to the open map `id`. Effects that follow the open map run
+  // in no set order, so the address effect fits it too before naming it in
+  // the new history entry; fitting it twice changes nothing.
+  function fitTrail(id: string) {
+    // Even one the trail passed through: its way back would name an
+    // earlier map while Back, like the trail button, goes to the map it
+    // was chosen from.
+    const off = openedOffTrail === id;
+    if (off) openedOffTrail = undefined;
+    setMapTrail((trail) => {
+      if (off) return trail.length ? [] : trail;
+      let end = trail.length;
+      while (end && trail[end - 1].to !== id) end--;
+      return end === trail.length ? trail : trail.slice(0, end);
+    });
+  }
+  createEffect(on(() => doc().id, fitTrail, { defer: true }));
 
   // The open map's address, `?map=<id>`. A map the user opens gets a new
   // history entry; one that comes on screen by itself (the first map, a copy
@@ -4010,6 +4021,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         const intent = addressIntent?.id === id ? addressIntent : undefined;
         if (intent) addressIntent = undefined;
         if (intent?.mode === "none" || search().map === id) return;
+        fitTrail(id);
         void navigate({
           search: (prev) => ({ ...prev, map: id }),
           replace: intent?.mode !== "push",
@@ -4045,6 +4057,29 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       untrack(addressedMap) === map &&
       (doc().id !== map || leavingDeleted === map);
     await until(() => !openMutation.isPending);
+    // Back went on past a deleted map's entry to an earlier visit of the
+    // map still open, as round a trail that came back to it: the trail steps
+    // back to that visit in place, as if its map had opened again.
+    const trail = mapTrail();
+    const last = trail.at(-1);
+    const keys = entryTrail();
+    if (
+      !disposed &&
+      untrack(addressedMap) === map &&
+      doc().id === map &&
+      leavingDeleted !== map &&
+      last?.from === map &&
+      keys.length === trail.length - 1 &&
+      keys.every((key, index) => trail[index].key === key)
+    ) {
+      finishWriting();
+      setPeek(undefined);
+      setMapTrail(trail.slice(0, -1));
+      returnAlong(last);
+      // Its notice was said on the way: no open is left to say it.
+      passedDeleted = undefined;
+      return;
+    }
     if (!wanted()) return;
     finishWriting();
     setPeek(undefined);
@@ -4055,7 +4090,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       if (untrack(addressedMap) === map) leaveDeadEntry();
       return;
     }
-    const keys = entryTrail();
     // Back along the trail, unless this is Forward to the same map again,
     // as round a trail that comes back to where it began.
     const index = historyIndex();
@@ -4297,6 +4331,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       dropIntent(step.from);
     }
     if (doc().id !== step.from) return;
+    returnAlong(step);
+  }
+  // The open map, which `step` left from, shown again as it was left.
+  function returnAlong(step: MapTrailStep) {
     // A map taken away from elsewhere leaves the idea unselected: keys meant
     // for the deleted map must not start rewriting it, nor the branch.
     const unselected = unselectedReturn === step.key;
@@ -7088,10 +7126,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         />
       </button>
       <Show when={showLoad()}>
-        <Show when={savedProjects().length > 6}>
+        <Show
+          when={savedProjects().length > 6 || mapFilter() || filterHasKeys()}
+        >
           <input
             type="search"
             aria-label="Filter maps"
+            onFocus={() => setFilterHasKeys(true)}
+            onBlur={() => setFilterHasKeys(false)}
             placeholder="Filter maps"
             class="search-field mx-1 mb-1 rounded-md bg-stone-100 px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={mapFilter()}
@@ -7117,6 +7159,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 if (row) {
                   e.preventDefault();
                   row.focus();
+                }
+              }
+              // Up goes back to Open map, which keeps the list open.
+              if (e.key === "ArrowUp") {
+                const toggle =
+                  e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                    '[aria-controls="saved-projects"]',
+                  );
+                if (toggle) {
+                  e.preventDefault();
+                  toggle.focus();
                 }
               }
               // Enter opens the first match, but only of a typed filter: the
@@ -7165,6 +7218,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                 e.stopPropagation();
                 filter.focus();
               }
+              return;
+            }
+            // Home and End stay within the maps.
+            if (e.key === "Home" || e.key === "End") {
+              const rows = e.currentTarget.querySelectorAll<HTMLElement>(
+                "button[data-map-id]",
+              );
+              const row = e.key === "Home" ? rows[0] : rows[rows.length - 1];
+              if (!row) return;
+              e.preventDefault();
+              e.stopPropagation();
+              row.focus();
               return;
             }
             if (e.key !== "ArrowLeft") return;
@@ -7969,7 +8034,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             >
               <button
                 type="button"
-                class="map-control flex h-9 min-w-0 items-center gap-1.5"
+                class="map-control flex h-9 min-w-0 items-center gap-1.5 max-sm:h-10"
                 // Beside a long current name, it keeps its own (up to about
                 // half the width) rather than shrinking to its arrow.
                 classList={{ "shrink-0 max-w-[55%]": isPhone() }}
@@ -8006,7 +8071,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           >
             <button
               type="button"
-              class="map-control flex h-9 min-w-0 items-center gap-1.5"
+              class="map-control flex h-9 min-w-0 items-center gap-1.5 max-sm:h-10"
               title="Restore the view and folds from before the search"
               {...press(() => {
                 const back = returnView();
