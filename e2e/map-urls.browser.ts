@@ -1443,6 +1443,14 @@ test("the open map and the one before it deleted in another tab go back past bot
   await notice("“Home” and “Recipes” were deleted. Opened “Start”").waitFor();
   await addressShows(start.id);
   expect(await trail().count()).toBe(0);
+  // Nothing is selected, so keys meant for Home rewrite nothing here.
+  expect(
+    await page.locator('[data-node-id][data-selected="true"]').count(),
+  ).toBe(0);
+  await page.waitForTimeout(1600);
+  await page.keyboard.type("qq");
+  await page.waitForTimeout(200);
+  expect(await call("text", toHome)).toBe("To home");
 });
 
 test("a map on the trail chosen from Open map has no trail that disagrees with Back", async () => {
@@ -1538,4 +1546,65 @@ test("the shared outline says which ideas are map ideas, and Ctrl+Enter on one o
   await row.focus();
   await page.keyboard.press("ControlOrMeta+Enter");
   await sharedAt("recipes-link");
+});
+
+test("a map deleted in a tab closed at once, then the open map deleted, goes back past both", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await newMap("Pantry");
+  await openMap(home);
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  const stock = await addChild(await rootId(), "Stock");
+  await node(stock).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await picker()
+    .getByRole("option", { name: /^New map “Stock”/ })
+    .click();
+  await page.waitForSelector(
+    `[data-node-id="${stock}"][data-map-link="ready"]`,
+  );
+  await node(stock).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForFunction(
+    (id) => window.harness.projectId() !== id,
+    recipes,
+  );
+  await ready();
+  const stockMap = await call("projectId");
+  // Home → Recipes → Stock. Recipes is deleted in a tab closed as soon as
+  // its dialog goes, before it finished.
+  const deleteThere = async (id: string, closeAtOnce: boolean) => {
+    const other = await context.newPage();
+    other.on("pageerror", (error) => errors.push(error));
+    await other.goto(harnessUrl(`?map=${id}`));
+    await other.waitForSelector('[data-storage-ready="true"]');
+    await other.waitForFunction(
+      (map) => window.harness.projectId() === map,
+      id,
+    );
+    await other.getByRole("button", { name: "Project menu" }).click();
+    await other.getByRole("menuitem", { name: "Delete map…" }).click();
+    const dialog = other.getByRole("dialog", { name: /Delete/ });
+    await dialog
+      .getByRole("button", { name: "Delete map", exact: true })
+      .click();
+    if (closeAtOnce) await dialog.waitFor({ state: "hidden" });
+    else
+      await other.waitForFunction(
+        (map) => window.harness.projectId() !== map,
+        id,
+      );
+    await other.close();
+  };
+  await deleteThere(recipes, true);
+  await page.waitForTimeout(1000);
+  await deleteThere(stockMap, false);
+  const started = Date.now();
+  await opened(home);
+  expect(Date.now() - started).toBeLessThan(2500);
+  await notice("“Stock” and “Recipes” were deleted. Opened “Home”").waitFor();
+  await addressShows(home);
 });

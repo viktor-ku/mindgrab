@@ -5233,14 +5233,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       // opened from is selected again, and the history entry left behind is
       // the deleted map's, not a second copy of the map that took its place.
       const step = mapTrail().at(-1);
+      // A map along the trail that is still here: not this one, still open,
+      // nor one marked deleted whose removal a closed tab never finished.
+      const stillHere = async (candidate: MapTrailStep) =>
+        candidate.from !== id &&
+        !(await candidate.owner.isDeleted(candidate.from).catch(() => true)) &&
+        (await candidate.owner.hasProject(candidate.from).catch(() => false));
       // Changes kept in a new map come first: that map takes the screen.
-      if (
-        !kept &&
-        doc().id === id &&
-        step &&
-        step.from !== id &&
-        (await step.owner.hasProject(step.from).catch(() => false))
-      ) {
+      if (!kept && doc().id === id && step && (await stillHere(step))) {
         const [late, setLate] = createSignal(false);
         const timer = setTimeout(() => setLate(true), 3000);
         if (elsewhere) unselectedReturn = step.key;
@@ -5259,9 +5259,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         const trail = mapTrail();
         let earlier: MapTrailStep | undefined;
         for (const candidate of trail.slice(0, -1).reverse())
-          if (
-            await candidate.owner.hasProject(candidate.from).catch(() => false)
-          ) {
+          if (await stillHere(candidate)) {
             earlier = candidate;
             break;
           }
