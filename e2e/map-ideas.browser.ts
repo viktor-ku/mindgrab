@@ -777,6 +777,25 @@ test("copying a map with nothing to copy keeps the link to it", async () => {
   expect(await childTexts(idea)).toEqual([]);
 });
 
+test("Ctrl+Enter at once after making a new map for a linked idea opens the new map, linked", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await link(idea, "Recipes");
+  await node(idea).click();
+  await page.keyboard.press("Alt+l");
+  await picker().waitFor();
+  await filter().fill("Brand new syllabus");
+  await option(/^New map “Brand new syllabus”/).waitFor();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForFunction(
+    (ids) => !ids.includes(window.harness.projectId()),
+    [home, recipes],
+  );
+  const made = await call("projectId");
+  await openMap(home);
+  expect(await linkOf(idea)).toBe(made);
+});
+
 test("Ctrl+Enter at once after choosing a map with Enter opens it", async () => {
   const { recipes, idea } = await twoMaps();
   await node(idea).click();

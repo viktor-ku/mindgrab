@@ -583,10 +583,14 @@ export function SharedProject(props: { token: string }) {
   // The map being read to open, which its Open button shows.
   const openingMap = () =>
     openMutation.isPending ? openMutation.variables?.token : undefined;
+  // Counts changes of selection, so an open the viewer moved on from stays
+  // stale even once its idea is selected again.
+  let selections = 0;
+  createEffect(on(selectedId, () => selections++, { defer: true }));
   function openShared(map: SharedMap) {
     if (map.token === props.token) return;
     const here = router.history.location;
-    const idea = selectedId();
+    const asked = selections;
     openMutation.mutate(map, {
       // Only the open asked for last gets here: an earlier, slower read
       // gives way to it.
@@ -594,7 +598,7 @@ export function SharedProject(props: { token: string }) {
         // Moved on meanwhile (Back, another map, another idea): this open
         // is stale.
         if (router.history.location.href !== here.href) return;
-        if (selectedId() !== idea) return;
+        if (selections !== asked) return;
         go(map, here);
       },
     });
@@ -978,7 +982,9 @@ export function SharedProject(props: { token: string }) {
             <BrandMark class="mx-1 size-6" />
           </a>
           <Show when={status() === "ready"}>
-            <h1 class="project-name truncate hover:bg-transparent!">
+            {/* The editor's phone cap on the name leaves room for its tools;
+                the viewer has few, so the name takes the room left. */}
+            <h1 class="project-name truncate hover:bg-transparent! max-sm:max-w-none!">
               {name()}
             </h1>
             {/* A phone gives its room to the map's name while Retry shows. */}
@@ -1005,7 +1011,7 @@ export function SharedProject(props: { token: string }) {
                 <span class="max-sm:sr-only">Couldn’t check linked maps.</span>
                 <button
                   type="button"
-                  class="rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 disabled:opacity-50"
+                  class="min-h-8 rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 disabled:opacity-50 max-sm:min-h-10"
                   disabled={followable.isFetching}
                   title="Check linked maps again"
                   {...press(() => void followable.refetch())}

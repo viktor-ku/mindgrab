@@ -757,6 +757,27 @@ test("Forward shows a map as Back left it", async () => {
   await selectedIs(soups);
 });
 
+test("Forward brings back the branch focus Back left", async () => {
+  const { recipes, home, idea } = await twoMaps();
+  await node(idea).click();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await opened(recipes);
+  await ready();
+  const nodes = (await call("content")).nodes;
+  const soups = nodes.find((entry) => entry.text === "Soups")?.id as string;
+  const breads = nodes.find((entry) => entry.text === "Breads")?.id as string;
+  await node(soups).click();
+  await page.keyboard.press("Alt+f");
+  await node(breads).waitFor({ state: "detached" });
+  await page.goBack();
+  await opened(home);
+  await page.goForward();
+  await opened(recipes);
+  await selectedIs(soups);
+  // Still inside Soups' branch: the other branches stay out of view.
+  await node(breads).waitFor({ state: "detached" });
+});
+
 test("one Back passes every deleted map in a row", async () => {
   const { home } = await twoMaps();
   const b = await newMap("Bravo");

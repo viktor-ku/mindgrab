@@ -3835,7 +3835,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     focusReturnAnchor?: LayoutAnchor;
     // The view of the map it led to, as Back left it, for Forward to take
     // the step again into.
-    ahead?: { view: ViewSnapshot; anchor?: LayoutAnchor };
+    ahead?: {
+      view: ViewSnapshot;
+      anchor?: LayoutAnchor;
+      focus?: string;
+      focusReturn?: ViewSnapshot;
+      focusReturnAnchor?: LayoutAnchor;
+    };
   }
   const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
   // Every step this tab has taken, for the history entries that name them.
@@ -3965,6 +3971,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       // Forward shows the map as Back left it.
       const left = step && ahead?.ahead;
       if (left && doc().id === map) {
+        // Branch focus first, then the view inside it, as Back does.
+        if (left.focus && details().has(left.focus)) {
+          focusBranch(left.focus);
+          focusReturn = left.focusReturn ?? focusReturn;
+          focusReturnAnchor = left.focusReturnAnchor ?? focusReturnAnchor;
+        }
         setLayoutAnchor(left.anchor);
         restoreView(left.view);
       }
@@ -4046,6 +4058,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     return step;
   }
   async function openLinkedMap(idea = selectedId()) {
+    // A map being made for this idea opens once it is linked, rather than
+    // the one it replaces, or nothing.
+    if (
+      idea &&
+      createMapMutation.isPending &&
+      createMapMutation.variables?.idea === idea
+    )
+      await until(() => !createMapMutation.isPending);
     const map = idea && view().map(idea);
     if (!idea || !map || openMutation.isPending) return;
     // A map just linked is still being read: opening it waits for that
@@ -4130,12 +4150,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (!step || openMutation.isPending) return;
     if (await trailGone(step, address === "none")) return;
     if (mapTrail().at(-1) !== step || openMutation.isPending) return;
-    // The map being left keeps its view for Forward, unless a branch is in
-    // focus, whose view belongs to the focus.
-    if (doc().id === step.to && !focusId())
+    // The map being left keeps its view for Forward, with its branch focus
+    // and the view leaving that focus returns to.
+    if (doc().id === step.to)
       trailSteps.set(step.key, {
         ...step,
-        ahead: { view: snapshotView(), anchor: layoutAnchor() },
+        ahead: {
+          view: snapshotView(),
+          anchor: layoutAnchor(),
+          focus: focusId(),
+          focusReturn,
+          focusReturnAnchor,
+        },
       });
     // The step stays until its map is open, so a failed open can be tried
     // again; the trail drops it once the map it led to is left.
@@ -4429,6 +4455,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       pickerClosedAt = performance.now();
     }
     canvas.focus({ preventScroll: true });
+    // The dialog hands focus back as it goes, to a control a map switch may
+    // have taken away: the map keeps the keys then.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        canvas.focus({ preventScroll: true });
+    });
     return idea;
   }
   // The picker belongs to its idea and to the map it was opened over.
@@ -4445,12 +4477,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       () => {
         if (!untrack(linking)) return;
         untrack(finishLinking);
-        // The dialog hands focus back as it goes, to a control the map
-        // switch may have taken away: the map keeps the keys then.
-        requestAnimationFrame(() => {
-          if (document.activeElement === document.body)
-            canvas.focus({ preventScroll: true });
-        });
       },
       { defer: true },
     ),
