@@ -44,7 +44,12 @@ import {
 } from "./mind-map";
 import type { MindMapNode, NodeSize } from "./mind-map";
 import { MapLinks } from "./MapLinks";
-import { type MapIdeaLook, type MapShape, mapShape } from "./map-thumb";
+import {
+  type MapIdeaLook,
+  type MapShape,
+  mapIdeaCue,
+  mapShape,
+} from "./map-thumb";
 import { NoteHeading, NoteView } from "./NotesPanel";
 import { Outline } from "./Outline";
 import { createPresence } from "./presence";
@@ -634,18 +639,18 @@ export function SharedProject(props: { token: string }) {
       defer: true,
     }),
   );
-  let openAskedAt = -1;
+  const [openAskedAt, setOpenAskedAt] = createSignal(-1);
   // The map being read to open, which its Open button shows, until the
   // viewer moves on from it.
   const openingMap = () =>
-    openMutation.isPending && selections() === openAskedAt
+    openMutation.isPending && selections() === openAskedAt()
       ? openMutation.variables?.token
       : undefined;
   function openShared(map: SharedMap) {
     if (map.token === props.token) return;
     const here = router.history.location;
     const asked = untrack(selections);
-    openAskedAt = asked;
+    setOpenAskedAt(asked);
     openMutation.mutate(map, {
       // Only the open asked for last gets here: an earlier, slower read
       // gives way to it.
@@ -1099,10 +1104,16 @@ export function SharedProject(props: { token: string }) {
                 {/* A phone keeps the room for Retry, which says the rest. */}
                 {/* Says when a check is on, so one that fails again is
                     announced again. */}
-                <span class="max-sm:sr-only">
-                  {followable.isFetching
-                    ? "Checking linked maps…"
-                    : "Couldn’t check linked maps."}
+                <span class="grid max-sm:sr-only">
+                  {/* As wide as the longer text, so Retry stays put. */}
+                  <span aria-hidden="true" class="invisible [grid-area:1/1]">
+                    Couldn’t check linked maps.
+                  </span>
+                  <span class="text-right [grid-area:1/1]">
+                    {followable.isFetching
+                      ? "Checking linked maps…"
+                      : "Couldn’t check linked maps."}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1232,6 +1243,12 @@ export function SharedProject(props: { token: string }) {
               <Outline
                 roots={forest()}
                 text={(id) => view()?.text(id) ?? ""}
+                cue={(id) => {
+                  const look = mapLook(id);
+                  return look
+                    ? mapIdeaCue(look, view()?.text(id).trim() || "New idea")
+                    : "";
+                }}
                 selectedId={selectedId()}
                 collapsed={collapsedIds()}
                 onSelect={(id, via) => {

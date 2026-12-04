@@ -226,7 +226,12 @@ import {
 import { StylePanel } from "./StylePanel";
 import type { ColorScope } from "./StylePanel";
 import { press } from "./press";
-import { MapIdeaThumb, mapIdeaSubtitle, mapShape } from "./map-thumb";
+import {
+  MapIdeaThumb,
+  mapIdeaCue,
+  mapIdeaSubtitle,
+  mapShape,
+} from "./map-thumb";
 import { LinkMapPicker } from "./LinkMapPicker";
 import { clipName, truncate, twinLabel } from "./link-map-picker";
 import type { LinkMapChoice } from "./LinkMapPicker";
@@ -3159,10 +3164,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     document.querySelector<HTMLButtonElement>(
       'button[aria-label="Project menu"]',
     );
-  function closeProjectMenu() {
-    setMenuOpen(false);
-    projectMenuButton()?.focus({ preventScroll: true });
-  }
   const [mapFilter, setMapFilter] = createSignal("");
   createEffect(on(showLoad, () => setMapFilter(""), { defer: true }));
   // Newest first; the filter matches names ignoring case.
@@ -3172,6 +3173,27 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       .filter((project) => project.name.toLowerCase().includes(query))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   });
+  // The map row with the keys, which a redrawn list gives them back to.
+  let focusedMapRow: string | undefined;
+  createEffect(
+    on(
+      () => [listedProjects(), showLoad()] as const,
+      ([, shown]) => {
+        const id = focusedMapRow;
+        if (!shown) focusedMapRow = undefined;
+        if (!shown || !id) return;
+        queueMicrotask(() => {
+          if (document.activeElement !== document.body) return;
+          document
+            .querySelector<HTMLElement>(
+              `#saved-projects [data-map-id="${CSS.escape(id)}"]`,
+            )
+            ?.focus();
+        });
+      },
+      { defer: true },
+    ),
+  );
   let projectMenu: HTMLDivElement | undefined;
   createEffect(() => {
     if (menuOpen())
@@ -3908,15 +3930,24 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   const [mapTrail, setMapTrail] = createSignal<MapTrailStep[]>([]);
   // Every step this tab has taken, for the history entries that name them.
   const trailSteps = new Map<string, MapTrailStep>();
+  // A map chosen from the Open map list, which no trail step led to.
+  let openedOffTrail: string | undefined;
   createEffect(
     on(
       () => doc().id,
-      (id) =>
+      (id) => {
+        // Even one the trail passed through: its way back would name an
+        // earlier map while Back, like the trail button, goes to the map it
+        // was chosen from.
+        const off = openedOffTrail === id;
+        openedOffTrail = undefined;
         setMapTrail((trail) => {
+          if (off) return trail.length ? [] : trail;
           let end = trail.length;
           while (end && trail[end - 1].to !== id) end--;
           return end === trail.length ? trail : trail.slice(0, end);
-        }),
+        });
+      },
       { defer: true },
     ),
   );
@@ -3992,11 +4023,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   );
   async function performFollowAddress(map: string) {
     const wanted = () =>
-      !disposed && untrack(addressedMap) === map && doc().id !== map;
+      !disposed &&
+      untrack(addressedMap) === map &&
+      (doc().id !== map || leavingDeleted === map);
     await until(() => !openMutation.isPending);
     if (!wanted()) return;
     finishWriting();
     setPeek(undefined);
+    if (leavingDeleted === map) {
+      // The deleted map being left, met again further back along a trail
+      // that came round to it: Back goes on past it too.
+      if (mapTrail().at(-1)?.from === map) await backAlongTrail("none");
+      if (untrack(addressedMap) === map) leaveDeadEntry();
+      return;
+    }
     const keys = entryTrail();
     // Back along the trail, unless this is Forward to the same map again,
     // as round a trail that comes back to where it began.
@@ -4064,8 +4104,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // Where in the tab's history the open map was last shown, to tell Back
   // from Forward when an entry turns out to name a map that is gone.
   let shownIndex: number | undefined;
+  // The open map, deleted elsewhere, while Back walks away from it.
+  let leavingDeleted: string | undefined;
   createEffect(() => {
-    if (addressedMap() === doc().id) shownIndex = historyIndex();
+    if (addressedMap() === doc().id && doc().id !== leavingDeleted)
+      shownIndex = historyIndex();
   });
   function historyIndex() {
     return (router.history.location.state as { __TSR_index?: number })
@@ -4189,11 +4232,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           passedDeleted && Date.now() - passedDeleted.at < 5000
             ? passedDeleted.names
             : [];
-        const names = [...recent, name];
+        const names = recent.includes(name) ? recent : [...recent, name];
         const message =
           names.length === 1
-            ? `${name} was deleted`
-            : `${names.slice(0, -1).join(", ")} and ${name} were deleted`;
+            ? `${names[0]} was deleted`
+            : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} were deleted`;
         passedDeleted = { names, message, at: Date.now() };
         showNotice({ message });
         return true;
@@ -4236,6 +4279,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       dropIntent(step.from);
     }
     if (doc().id !== step.from) return;
+    // A map taken away from elsewhere leaves the idea unselected: keys meant
+    // for the deleted map must not start rewriting it, nor the branch.
+    const unselected = unselectedReturn === step.key;
+    if (unselected) unselectedReturn = undefined;
     // Branch focus first, then the view inside it as it was left.
     if (step.focus && details().has(step.focus)) {
       focusBranch(step.focus);
@@ -4245,6 +4292,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       setLayoutAnchor(step.anchor);
     }
     restoreView(step.view, false);
+    if (unselected) setSelectedId(undefined);
     if (!details().has(step.idea)) {
       showNotice({
         message: `The idea that opened “${truncate(step.toName, 30)}” is gone`,
@@ -4252,10 +4300,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       return;
     }
     revealNode(step.idea);
-    // A map taken away from elsewhere leaves the idea unselected: keys meant
-    // for the deleted map must not start rewriting it.
-    if (unselectedReturn === step.key) unselectedReturn = undefined;
-    else setSelectedId(step.idea);
+    if (!unselected) setSelectedId(step.idea);
   }
   // The trail step a deletion elsewhere goes back along.
   let unselectedReturn: string | undefined;
@@ -5152,6 +5197,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         // Its "This map" switches would act on the map that takes its
         // place, and it would hide the notice saying why.
         setShowPreferences(false);
+        // A search would select its match in the map that takes its place.
+        searchReturn = undefined;
+        setSearchOpen(false);
+        setSearchQuery("");
       });
     const target = repository;
     const label = truncate(name, 40);
@@ -5219,9 +5268,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             at: Date.now(),
           };
           walkedBack = true;
-          router.history.back();
-          await until(() => doc().id !== id || late());
-          clearTimeout(timer);
+          leavingDeleted = id;
+          try {
+            router.history.back();
+            await until(() => doc().id !== id || late());
+          } finally {
+            leavingDeleted = undefined;
+            clearTimeout(timer);
+          }
         }
       }
       if (kept && doc().id === id) {
@@ -5451,9 +5505,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const source = anonymousRepo();
     const anonymous = source && !catalog.data?.some((map) => map.id === id);
     intendAddress(id, "push");
+    openedOffTrail = id;
     openMutation.mutate(
       { id, owner: anonymous ? source : repository },
-      { onSettled: () => dropIntent(id) },
+      {
+        onSettled: () => {
+          dropIntent(id);
+          if (openedOffTrail === id) openedOffTrail = undefined;
+        },
+      },
     );
   }
 
@@ -5879,23 +5939,17 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     truncate(view().text(id).trim() || "New idea", 32);
   // What a screen reader hears as the arrow keys move the selection: focus
   // stays on the canvas, so the selected idea is said here.
+  // That an idea is a map idea, said after its text.
+  const ideaCue = (id: string, text = view().text(id).trim() || "New idea") => {
+    const map = view().map(id);
+    const look = map && mapLook(map);
+    return look ? mapIdeaCue(look, text) : "";
+  };
   const selectionStatus = () => {
     const id = selectedId();
     if (!id || writing() || !details().has(id)) return "";
     const text = truncate(view().text(id).trim() || "New idea", 80);
-    const map = view().map(id);
-    const look = map && mapLook(map);
-    const subtitle = look && mapIdeaSubtitle(look, text);
-    const kind = !look
-      ? ""
-      : look.kind === "ready"
-        ? subtitle
-          ? `, map: ${subtitle}`
-          : ", map"
-        : subtitle
-          ? `, ${subtitle.toLocaleLowerCase()}`
-          : "";
-    return `${text}${kind}, selected`;
+    return `${text}${ideaCue(id, text)}, selected`;
   };
   const childrenOf = (parent: string | undefined) =>
     parent ? (findNode(forest(), parent)?.next ?? []) : forest();
@@ -7026,11 +7080,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             class="search-field mx-1 mb-1 rounded-md bg-stone-100 px-2 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
             value={mapFilter()}
             onInput={(e) => setMapFilter(e.currentTarget.value)}
-            // Escape clears, then closes; arrow keys stay in the field.
+            // Escape clears, then goes back up to Open map, as from a map
+            // in the list; Down goes into the list.
             ref={(el) =>
               closeOnEscape(el, () => {
                 if (mapFilter()) setMapFilter("");
-                else closeProjectMenu();
+                else closeSavedProjects(el);
               })
             }
             onKeyDown={(e) => {
@@ -7038,6 +7093,16 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               // the window, which keeps Mod+S from the browser and runs F6.
               if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key))
                 e.stopPropagation();
+              if (e.key === "ArrowDown") {
+                const row =
+                  e.currentTarget.parentElement?.querySelector<HTMLElement>(
+                    "#saved-projects button",
+                  );
+                if (row) {
+                  e.preventDefault();
+                  row.focus();
+                }
+              }
               // Enter opens the first match, but only of a typed filter: the
               // unfiltered list starts with whichever map is newest.
               const first = listedProjects()[0];
@@ -7055,6 +7120,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           // Left or Escape from a map goes back up to Open map, as out of a
           // submenu; the menu stays open.
           ref={(el) => closeOnEscape(el, () => closeSavedProjects(el))}
+          onFocusIn={(e) => {
+            focusedMapRow =
+              (e.target as HTMLElement).dataset.mapId ?? focusedMapRow;
+          }}
+          onFocusOut={(e) => {
+            // Left for another control; a row redrawn under the keys loses
+            // focus to nothing, and takes it back.
+            if (e.relatedTarget) focusedMapRow = undefined;
+          }}
           onKeyDown={(e) => {
             if (e.key !== "ArrowLeft") return;
             e.preventDefault();
@@ -7079,6 +7153,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
                   class="menu-item"
                   aria-label={`${project.name} · ${openMapDetail(project)} · ${project.id.slice(0, 8)}`}
                   aria-current={project.id === doc().id ? "true" : undefined}
+                  data-map-id={project.id}
                   {...press(() => {
                     setMenuOpen(false);
                     load(project.id);
@@ -7726,6 +7801,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
               <Outline
                 roots={scopeForest()}
                 text={(id) => view().text(id)}
+                cue={(id) => ideaCue(id)}
                 selectedId={selectedId()}
                 collapsed={collapsedIds()}
                 onSelect={(id, via) => {

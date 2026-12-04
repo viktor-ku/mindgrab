@@ -29,6 +29,17 @@ export function mapIdeaSubtitle(look: MapIdeaLook, text: string) {
   }
 }
 
+// What a screen reader hears after a map idea's text: that it is one, and
+// its map's name where the text doesn't say it.
+export function mapIdeaCue(look: MapIdeaLook, text: string) {
+  const subtitle = mapIdeaSubtitle(look, text);
+  return look.kind === "ready" && subtitle
+    ? `, map: ${subtitle}`
+    : subtitle
+      ? `, ${subtitle.toLocaleLowerCase()}`
+      : ", map";
+}
+
 // The outline of a map, small enough to draw on an idea: its central idea and
 // the lengths of the first ideas under it. A map idea shows the map it
 // stands for this way, so two templates can be told apart at a glance.
