@@ -368,7 +368,7 @@ pub async fn rpc(
                     }
                     // The account is locked, so a row that appeared meanwhile
                     // was added by another account.
-                    let added = sqlx::query("INSERT INTO mindgrab_loro.projects(id,owner_id,created_at) VALUES($1,$2,LEAST(COALESCE(to_timestamp($3::double precision/1000),now()),now())) ON CONFLICT DO NOTHING").bind(args.project_id).bind(user.id).bind(args.created_at.filter(|ms| *ms >= 0)).execute(&mut *tx).await?.rows_affected();
+                    let added = sqlx::query("INSERT INTO mindgrab_loro.projects(id,owner_id,created_at) VALUES($1,$2,LEAST(COALESCE(to_timestamp($3::double precision/1000),now()),now())) ON CONFLICT DO NOTHING").bind(args.project_id).bind(user.id).bind(args.created_at.filter(|ms| (0..=4_102_444_800_000).contains(ms))).execute(&mut *tx).await?.rows_affected();
                     if added == 0 {
                         return Err(ApiError::new(StatusCode::CONFLICT, "project_id_conflict"));
                     }

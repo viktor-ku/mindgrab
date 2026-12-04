@@ -5696,9 +5696,13 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     }
     return {
       id,
+      // Only borrowed: the id may still take a map, such as another device's
+      // that registered it meanwhile.
       release: () =>
         api
-          .remove(id, AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS))
+          .remove(id, AbortSignal.timeout(CLOUD_CATALOG_TIMEOUT_MS), {
+            keptOut: true,
+          })
           .catch(() => {}),
     };
   }
