@@ -264,6 +264,37 @@ export function SharedProject(props: { token: string }) {
       refetchOnReconnect: true,
     };
   });
+  // A failed lookup stays said, with its Retry, until one succeeds: a
+  // lookup that never succeeded goes back to pending while it is retried,
+  // which would take Retry, and the keys on it, away mid-check.
+  const lookupFailed = createMemo<boolean>(
+    (failed) =>
+      followable.isError ||
+      // Its placeholder counts as success, and the query's fields change one
+      // at a time: only a finished, real answer clears it.
+      (failed &&
+        (followable.isFetching ||
+          !followable.isSuccess ||
+          followable.isPlaceholderData)),
+    false,
+  );
+  // When a pointer last went down, so a focus loss it caused is left be.
+  let lastPointerDown = Number.NEGATIVE_INFINITY;
+  makeEventListener(
+    window,
+    "pointerdown",
+    () => {
+      lastPointerDown = performance.now();
+    },
+    { capture: true },
+  );
+  // A control that takes itself away (Retry once it worked, Open map when
+  // Esc clears the selection, Expand) hands the keys to the map.
+  const keepFocus = () =>
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body)
+        canvas.focus({ preventScroll: true });
+    });
   const followableMaps = createMemo(
     () =>
       new Map((followable.data?.maps ?? []).map((map) => [map.projectId, map])),
@@ -350,6 +381,7 @@ export function SharedProject(props: { token: string }) {
       if (!next.delete(id)) next.add(id);
       return next;
     });
+    keepFocus();
   }
 
   // Node sizes arrive from ResizeObservers; publish them once per frame.
@@ -831,6 +863,7 @@ export function SharedProject(props: { token: string }) {
         if (e.key === "Escape") {
           if (sideTab() === "notes") setSideTab(undefined);
           else select(undefined);
+          keepFocus();
         }
         // Opens the selected idea's map, as in the editor, when viewers may.
         const map = selectedMap();
@@ -999,7 +1032,7 @@ export function SharedProject(props: { token: string }) {
             {/* A phone gives its room to the map's name while Retry shows. */}
             <span
               class="shrink-0 rounded-md bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600"
-              classList={{ "max-sm:hidden": followable.isError }}
+              classList={{ "max-sm:hidden": lookupFailed() }}
             >
               View only
             </span>
@@ -1011,7 +1044,7 @@ export function SharedProject(props: { token: string }) {
                 Reconnecting…
               </span>
             </Show>
-            <Show when={followable.isError}>
+            <Show when={lookupFailed()}>
               <span
                 role="alert"
                 class="flex shrink-0 items-center gap-1 px-1 text-[11px] text-stone-500"
@@ -1020,18 +1053,27 @@ export function SharedProject(props: { token: string }) {
                 <span class="max-sm:sr-only">Couldn’t check linked maps.</span>
                 <button
                   type="button"
-                  class="min-h-8 rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 disabled:opacity-50 max-sm:min-h-10"
-                  disabled={followable.isFetching}
+                  class="min-h-8 rounded px-1 font-semibold text-stone-700 underline hover:bg-stone-100 aria-disabled:opacity-50 max-sm:min-h-10"
+                  // Not disabled, which would drop the keys while it checks.
+                  aria-disabled={followable.isFetching}
                   title="Check linked maps again"
-                  {...press(async (e) => {
+                  // Its row redraws while it checks, which drops focus to
+                  // the page: the keys come back, unless a press moved on.
+                  onFocusOut={(e) => {
+                    if (e.relatedTarget) return;
                     const retry = e.currentTarget;
-                    await followable.refetch();
-                    // Retry is disabled while it checks, which drops focus,
-                    // and a good check removes it: focus goes back to Retry
-                    // if it is still there, or else to the map.
-                    if (document.activeElement !== document.body) return;
-                    if (retry.isConnected) retry.focus();
-                    else canvas.focus({ preventScroll: true });
+                    queueMicrotask(() => {
+                      if (
+                        document.activeElement === document.body &&
+                        retry.isConnected &&
+                        performance.now() - lastPointerDown > 100
+                      )
+                        retry.focus({ preventScroll: true });
+                    });
+                  }}
+                  {...press(() => {
+                    if (followable.isFetching) return;
+                    void followable.refetch().then(keepFocus);
                   })}
                 >
                   Retry<span class="sm:sr-only"> links</span>

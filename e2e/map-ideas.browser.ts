@@ -836,6 +836,23 @@ test("a map idea named apart from its map says it is a map before the map's name
   );
 });
 
+test("the idea the arrow keys select is said to a screen reader, map and all", async () => {
+  const { homeRoot, idea } = await twoMaps();
+  await link(idea, "Recipes");
+  await node(homeRoot).click();
+  await page.keyboard.press("Escape");
+  const status = page.locator("[data-selection-status]");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForSelector(
+    `[data-node-id="${homeRoot}"][data-selected="true"]`,
+  );
+  expect(await status.textContent()).toBe("New idea, selected");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForSelector(`[data-node-id="${idea}"][data-selected="true"]`);
+  expect(await status.textContent()).toBe("Cooking, map: Recipes, selected");
+  expect(await status.getAttribute("role")).toBe("status");
+});
+
 test("the picker closed by its idea's delete in another tab says why", async () => {
   const { home, idea } = await twoMaps();
   await node(idea).click();

@@ -1049,6 +1049,54 @@ test("a Retry that works hands the keys back to the shared map", async () => {
   );
 });
 
+test("a Retry that fails again keeps the keys on Retry throughout", async () => {
+  await sharedMaps();
+  await page.route(/\/api\/getSharedMaps\.php$/, (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  const retry = page.getByRole("button", { name: "Retry" });
+  await retry.waitFor({ timeout: 20_000 });
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  const onRetry = () =>
+    page.evaluate(
+      () =>
+        document.activeElement?.getAttribute("title") ===
+        "Check linked maps again",
+    );
+  // While it checks, and once it failed again.
+  await page.waitForSelector(
+    'button[aria-disabled="true"][title="Check linked maps again"]',
+  );
+  expect(await onRetry()).toBe(true);
+  await page.waitForSelector(
+    'button[aria-disabled="false"][title="Check linked maps again"]',
+    {
+      timeout: 20_000,
+    },
+  );
+  expect(await onRetry()).toBe(true);
+});
+
+test("Esc on a shared map's Open map button hands the keys to the map", async () => {
+  await sharedMaps();
+  await page.goto("about:blank");
+  await page.goto(sharedUrl("home-link"));
+  await idea("Cooking").waitFor();
+  await page.waitForSelector('[data-map-link="ready"]');
+  await idea("Cooking").click();
+  await page.getByRole("button", { name: "Open map" }).focus();
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("button", { name: "Open map" })
+    .waitFor({ state: "hidden" });
+  await page.waitForFunction(() =>
+    document.activeElement?.classList.contains("map-canvas"),
+  );
+});
+
 test("an open the shared viewer moved on from no longer shows as opening", async () => {
   await sharedMaps();
   // Recipes is slow to read, so its open is still waiting.

@@ -5824,6 +5824,26 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
 
   const nodeLabel = (id: string) =>
     truncate(view().text(id).trim() || "New idea", 32);
+  // What a screen reader hears as the arrow keys move the selection: focus
+  // stays on the canvas, so the selected idea is said here.
+  const selectionStatus = () => {
+    const id = selectedId();
+    if (!id || writing() || !details().has(id)) return "";
+    const text = truncate(view().text(id).trim() || "New idea", 80);
+    const map = view().map(id);
+    const look = map && mapLook(map);
+    const subtitle = look && mapIdeaSubtitle(look, text);
+    const kind = !look
+      ? ""
+      : look.kind === "ready"
+        ? subtitle
+          ? `, map: ${subtitle}`
+          : ", map"
+        : subtitle
+          ? `, ${subtitle.toLocaleLowerCase()}`
+          : "";
+    return `${text}${kind}, selected`;
+  };
   const childrenOf = (parent: string | undefined) =>
     parent ? (findNode(forest(), parent)?.next ?? []) : forest();
   // Manual offsets are relative to the old surroundings, so a branch that
@@ -7116,6 +7136,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       <div class="pointer-events-none absolute top-3 left-3 z-30 flex max-w-[calc(100%-1.5rem)] flex-col items-start gap-2 sm:z-40">
         <span role="status" class="sr-only">
           {saveDot().label}
+        </span>
+        <span role="status" class="sr-only" data-selection-status>
+          {selectionStatus()}
         </span>
         <Show
           when={!isPhone()}
