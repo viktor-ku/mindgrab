@@ -1384,10 +1384,14 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // an Enter meant for what was there makes no idea in what replaced it.
   let takenAt = Number.NEGATIVE_INFINITY;
   let takingMap = false;
-  // Whether the next switch from a blank map follows another tab's sign-in.
-  let switchTakesMap = false;
+  // Until when a blank map giving way to the account's newest follows
+  // another tab's account change: that switch takes the map from under the
+  // keys, whichever switch makes it, even one started before.
+  let switchTakesUntil = Number.NEGATIVE_INFINITY;
   async function performAccountChanged(state: SessionState) {
-    switchTakesMap = false;
+    switchTakesUntil = state.elsewhere
+      ? performance.now() + 15_000
+      : Number.NEGATIVE_INFINITY;
     if (disposed) return;
     setAccount(state);
     const nextUserId = state.user?.id;
@@ -1404,6 +1408,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       startCloud();
       void refreshClaims();
       return;
+    }
+    // A picker open over the old account's map would choose among, or make
+    // a map in, the wrong account: it closes, and its Enter makes nothing.
+    if (untrack(linking)) {
+      takenAt = performance.now();
+      finishLinking();
     }
     activation++;
     // Ends a new browser's cloud lookup and a running migration when their
@@ -1446,8 +1456,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         void retireWorkspace(previousRepository);
       keepAnonymous(previousOwner);
       watchCatalog(nextRepository);
-      // A blank map gives way to the account's newest from under the keys.
-      if (state.elsewhere) switchTakesMap = true;
       await settleSignIn(nextRepository);
       if (repository === nextRepository && !disposed) {
         startCloud();
@@ -1600,8 +1608,6 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // between two keystrokes rather than never: a refusal while the user is
   // typing is retried at the next pause, as the swap does.
   async function performSwitch(ids: string[]) {
-    const takes = switchTakesMap;
-    switchTakesMap = false;
     const owner = repository;
     const source = anonymousRepo();
     const seed = activeHandle;
@@ -1621,9 +1627,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         return;
       }
       // activate closes the handle itself when it refuses.
-      takingMap = takes;
+      takingMap = performance.now() < switchTakesUntil;
       try {
-        if (await activate(handle, owner, { unless: pristineUnless })) return;
+        if (await activate(handle, owner, { unless: pristineUnless })) {
+          switchTakesUntil = Number.NEGATIVE_INFINITY;
+          return;
+        }
       } finally {
         takingMap = false;
       }
@@ -4402,6 +4411,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
 
   // Linking: the picker chooses the map an idea stands for, or copies one in.
   const [linking, setLinking] = createSignal<string>();
+  // The map the picker was opened over.
+  let linkingDoc: string | undefined;
   // Choosing another map for a map idea starts from every map, the linked
   // one marked, rather than from a new map named like the idea; a link to a
   // map that isn't here starts from the idea's text, as for a plain idea.
@@ -4473,6 +4484,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     batch(() => {
       setPickerMode(mode);
       setOpening((count) => count + 1);
+      linkingDoc = doc().id;
       setLinking(idea);
     });
   }
@@ -4520,7 +4532,10 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (idea && !details().has(idea)) {
       takenAt = performance.now();
       untrack(finishLinking);
-      showNotice({ message: "The idea you were linking was deleted" });
+      // A map gone from under the picker (deleted, or its account gone)
+      // says so itself.
+      if (untrack(doc).id === linkingDoc && details().size)
+        showNotice({ message: "The idea you were linking was deleted" });
     }
   });
   createEffect(

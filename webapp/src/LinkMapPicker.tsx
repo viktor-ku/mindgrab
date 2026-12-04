@@ -9,7 +9,6 @@ import {
   onMount,
   Show,
   Switch,
-  untrack,
 } from "solid-js";
 import { Dialog } from "./Dialog";
 import { PlusIcon, SearchIcon } from "./icons";
@@ -115,13 +114,14 @@ function PickerBody(props: LinkMapPickerProps) {
   });
   // Whatever row the highlight lands on is held by its key, so a list read
   // again (a map made or renamed elsewhere, sorting above it) can't move it
-  // onto another map under a waiting Enter.
+  // onto another map under a waiting Enter. Typing lets go of the held row
+  // after the filter moved the highlight, so this follows `chosen` too.
   createEffect(() => {
     const list = rows();
     const at = active();
     if (at < 0) return;
     const key = rowKey(list[at]);
-    if (untrack(chosen) !== key) setChosen(key);
+    if (chosen() !== key) setChosen(key);
   });
   const highlight = (at: number) => {
     const row = rows()[at];

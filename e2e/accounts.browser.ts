@@ -1539,6 +1539,49 @@ test("signing back in in another tab says so here, and keys typed as the account
   );
 });
 
+test("a picker open as another tab signs in closes, and makes no map in the account", async () => {
+  await login();
+  await rename("Pantry");
+  await cloudSaved();
+  const other = await context.newPage();
+  await other.goto(appUrl);
+  await ready(other);
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await signOut(other);
+  await page
+    .locator(".notice")
+    .getByText("Signed out in another tab", { exact: true })
+    .waitFor();
+  const name = page.getByRole("textbox", { name: "Project name" });
+  await eventually(
+    async () => (await name.inputValue()) !== "Pantry",
+    "a blank map, signed out",
+  );
+  await page.locator("[data-node-id]").first().click();
+  await page.keyboard.press("Alt+l");
+  const picker = page.getByRole("dialog", { name: "Choose a map" });
+  await picker.waitFor();
+  await picker
+    .getByRole("combobox", { name: "Filter maps by name" })
+    .fill("Pan");
+  const maps = backend.projects.size;
+  backend.nextUser = A;
+  await other.getByRole("button", { name: /Sign in/ }).click();
+  await other.getByText(A.name, { exact: true }).waitFor();
+  await picker.waitFor({ state: "hidden" });
+  // The Enter meant for the picker makes nothing.
+  await page.keyboard.press("Enter");
+  await eventually(
+    async () => (await name.inputValue()) === "Pantry",
+    "the account's map",
+  );
+  await page.waitForTimeout(500);
+  expect(backend.projects.size).toBe(maps);
+  expect(await page.getByText("Made the map", { exact: false }).count()).toBe(
+    0,
+  );
+});
+
 test("anonymous projects with cloud saving off migrate locally without ever being uploaded", async () => {
   const id = await call("id");
   await call("setSaving", { local: true, cloud: false });

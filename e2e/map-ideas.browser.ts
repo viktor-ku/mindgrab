@@ -395,7 +395,8 @@ test("the highlighted map deleted in another tab leaves no row for a waiting Ent
   await node(idea).click();
   await page.keyboard.press("Alt+l");
   await picker().waitFor();
-  await filter().fill("rea");
+  // Typed a letter at a time over the idea's text, as a person does.
+  await page.keyboard.type("rea", { delay: 30 });
   await page.waitForFunction(() =>
     document
       .querySelector('[role="option"][aria-selected="true"]')
@@ -446,6 +447,20 @@ test("an Enter meant for the picker makes no idea after another tab deletes its 
   await page.keyboard.press("Alt+l");
   await picker().waitFor();
   await filter().fill("Oth");
+  // Every notice shown, however briefly.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { seenNotices: string[] }).seenNotices = seen;
+    new MutationObserver(() => {
+      for (const notice of document.querySelectorAll(".notice"))
+        if (notice.textContent && !seen.includes(notice.textContent))
+          seen.push(notice.textContent);
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  });
   const first = page;
   const second = await context.newPage();
   page = second;
@@ -479,6 +494,13 @@ test("an Enter meant for the picker makes no idea after another tab deletes its 
   const after = (await call("content")).nodes;
   expect(after.length).toBe(before);
   expect(after.some((entry) => entry.text === "x")).toBe(false);
+  // The map went, not just the idea: no notice says otherwise.
+  const seen = await page.evaluate(
+    () => (window as unknown as { seenNotices: string[] }).seenNotices,
+  );
+  expect(seen.some((text) => text.includes("idea you were linking"))).toBe(
+    false,
+  );
 });
 
 test("Enter in the picker before the maps are read takes the map of that name once they are", async () => {
