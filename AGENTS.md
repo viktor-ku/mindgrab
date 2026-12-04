@@ -61,3 +61,12 @@
 - Like a click, a press moves focus off whatever had it before the action runs,
   and onto the control after, unless the action took focus itself (into a menu,
   back to the map).
+
+## Running tests
+
+- The full end-to-end suite (`mise run e2e:test`, or `mise run check`, which
+  includes it) takes about 25 minutes. Run it rarely, as an occasional check on
+  the whole app or when the user asks, never before each commit, push or deploy.
+- While working, run at most the one test that covers the change
+  (`bun --bun test ./file.browser.ts -t "<name>"`) and the quick checks
+  (`bun --bun run check` in `webapp` and `e2e`, `cargo clippy`).
