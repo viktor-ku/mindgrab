@@ -388,6 +388,14 @@ export async function claimAnonymousProjects(
           if (original.saving.cloud && target.saving.cloud) {
             try {
               await destination.markCloudAttempted(targetId);
+              // A copy kept in the cloud unlike the account's other maps
+              // says so before it appears there: the account's other devices
+              // would otherwise take it for one to keep out, and delete it.
+              if (
+                (await destination.preferences.levels(targetId)).map
+                  .saveInCloud !== undefined
+              )
+                await destination.preferences.sync(api, signal);
               await api.register(targetId, signal, {
                 fresh: true,
                 createdAt: entry.createdAt,

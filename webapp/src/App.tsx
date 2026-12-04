@@ -889,10 +889,12 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       queryClient,
       {
         // The open map's kept copy is announced as it takes the screen.
-        onKept: (name, kept) => {
+        onKept: (name, kept, foreign) => {
           if (repository !== owner || disposed) return;
           showNotice({
-            message: `Changes to “${truncate(name, 24)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
+            message: foreign
+              ? sameIdMessage(name, kept.name)
+              : `Changes to “${truncate(name, 24)}”, deleted on another device, are in a copy, “${keptLabel(kept.name)}”.`,
           });
         },
         // A new name being typed is a change, kept with the map's copy, as
@@ -5252,7 +5254,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       id,
       owner,
       name: view().name(),
-      elsewhere: mark.elsewhere ? "device" : "tab",
+      elsewhere: mark.foreign ? "foreign" : mark.elsewhere ? "device" : "tab",
       kept: mark.kept,
     });
   }
@@ -5266,6 +5268,11 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   // the cloud never got; it takes the screen, with anything typed since.
   // A kept copy's name, shortened before its "(kept from this device)",
   // which says what it is.
+  // Another device saved a different map under this one's id, so this
+  // device's map is now the kept copy, and the cloud's comes down beside it.
+  function sameIdMessage(name: string, kept: string) {
+    return `Another device saved a different “${truncate(name, 24)}” to Mindgrab Cloud. This device's is “${keptLabel(kept)}”.`;
+  }
   function keptLabel(name: string) {
     const suffix = " (kept from this device)";
     return name.endsWith(suffix)
@@ -5283,7 +5290,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     id: string;
     owner: ProjectRepository;
     name: string;
-    elsewhere?: "tab" | "device";
+    elsewhere?: "tab" | "device" | "foreign";
     kept?: string;
   }) {
     // Taken from elsewhere, the map that replaces it holds no Enter typed
@@ -5446,13 +5453,15 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (!walkedBack || doc().id === id)
       showNotice({
         message:
-          elsewhere === "device"
-            ? keptName
-              ? `“${truncate(name, 24)}” was deleted on another device. Your changes are in a copy, “${keptLabel(keptName)}”.`
-              : `“${label}” was deleted on another device`
-            : elsewhere
-              ? `“${label}” was deleted in another tab`
-              : `Deleted “${label}”`,
+          elsewhere === "foreign" && keptName
+            ? sameIdMessage(name, keptName)
+            : elsewhere === "device" || elsewhere === "foreign"
+              ? keptName
+                ? `“${truncate(name, 24)}” was deleted on another device. Your changes are in a copy, “${keptLabel(keptName)}”.`
+                : `“${label}” was deleted on another device`
+              : elsewhere
+                ? `“${label}” was deleted in another tab`
+                : `Deleted “${label}”`,
       });
     if (elsewhere || owner.scope.namespace === ANONYMOUS_NAMESPACE) return;
     try {

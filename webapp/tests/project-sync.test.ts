@@ -174,7 +174,11 @@ function repository(id: string) {
     removed,
     marks,
     // The account's preferences, taken up from the cloud.
-    preferences: { sync: async () => {} },
+    preferences: {
+      sync: async () => {},
+      // No map has its own saving.
+      levels: async () => ({ global: {}, map: {} }),
+    },
     kept,
     keep: async (map: string, doc: ProjectDocument) => {
       kept.push({
@@ -462,6 +466,37 @@ test("a map whose cloud saving was turned off on another device stays here, out 
   expect(await repo.isDeleted(doc.id)).toBe(false);
   expect(sync.status.status).toBe("disabled");
   expect(await repo.isRegistered()).toBe(false);
+});
+
+test("a map kept out of the cloud that the account keeps there after all keeps its cloud copy", async () => {
+  const { doc, root, server, sync, repo, setSaving } = fixture();
+  editNodeText(doc, root, 0, 0, "Saved ");
+  await sync.syncNow();
+  expect(server.registrations).toBe(1);
+  // Out of the cloud here, by preferences the account has since changed:
+  // another device keeps the map there.
+  setSaving({ local: true, cloud: false });
+  repo.preferences.sync = async () => setSaving({ local: true, cloud: true });
+  await sync.syncNow();
+  expect(server.deletions).toBe(0);
+  expect(sync.status.status).toBe("saved");
+});
+
+test("a cloud copy that is a different map under this map's id is not merged: this device's map is kept whole beside it", async () => {
+  const { doc, server, sync, repo } = fixture();
+  // Another device saved a map of its own under this id, such as a backup
+  // of this one imported there.
+  server.receive(
+    createProjectDocument(doc.id, "Planning", { text: "Theirs" }).snapshot(),
+  );
+  await sync.syncNow();
+  expect(repo.kept).toEqual([{ from: doc.id, texts: ["Shared 🌲"] }]);
+  expect(repo.removed).toEqual([doc.id]);
+  expect(repo.marks.get(doc.id)).toBe("kept-id");
+  expect(doc.view().nodes.map((node) => node.text)).toEqual(["Shared 🌲"]);
+  expect(server.doc.view().nodes.map((node) => node.text)).toEqual(["Theirs"]);
+  expect(server.merges).toHaveLength(0);
+  expect(sync.status.status).toBe("disabled");
 });
 
 // A map saved once, with the server's counters started over.

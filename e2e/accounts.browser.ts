@@ -127,6 +127,10 @@ class Backend {
   }
   // Holds reads of these maps until released.
   heldReads = new Map<string, ReturnType<typeof deferred>>();
+  // Called as a map's cloud copy is read.
+  onRead?: (id: string) => void;
+  // The account's preferences as each map registered.
+  registeredWith = new Map<string, PreferenceRow[]>();
   // The cloud cannot be reached, as from a device offline.
   unreachable = false;
   async route(route: Route) {
@@ -198,6 +202,9 @@ class Backend {
         this.deleted.delete(projectId);
       }
       this.registrations.push(projectId);
+      this.registeredWith.set(projectId, [
+        ...this.preferencesOf(owner.id).values(),
+      ]);
       await this.registerGate?.promise;
       if (this.lostRegistration) {
         this.lostRegistration = false;
@@ -285,6 +292,7 @@ class Backend {
       durable: true,
     });
     if (operation === "/api/getProjectSnapshot.php") {
+      this.onRead?.(id);
       await this.heldReads.get(id)?.promise;
       const held = request.postDataJSON();
       return route.fulfill({
@@ -1479,6 +1487,116 @@ test("signing in with a backup, to an account that keeps all its maps out of the
       ),
   ).toBeUndefined();
   expect(backend.projects.has(kept)).toBe(false);
+  // The copy's own switch, keeping it in the cloud, reached the account
+  // before the copy did: the account's other devices leave it there.
+  expect(
+    backend.registeredWith
+      .get(copy ?? "")
+      ?.some(
+        (row) =>
+          row.scope === "map" &&
+          row.projectId === copy &&
+          row.name === "saveInCloud" &&
+          row.value === true,
+      ),
+  ).toBe(true);
+});
+
+test("a map kept out of the cloud, once the cloud has a different map under its id, stays apart from it in a copy", async () => {
+  const all = preferenceKey({
+    scope: "global",
+    projectId: null,
+    name: "saveInCloud",
+  });
+  backend
+    .preferencesOf(A.id)
+    .set(all, preferenceRow("global", null, "saveInCloud", false));
+  await login();
+  // A map made in the account, which follows its saving for all maps.
+  await newMap();
+  await rename("Secret");
+  await addChild("Mine");
+  const id = await call("id");
+  await eventually(
+    async () =>
+      (await call("catalog", "account-1")).find((entry) => entry.id === id)
+        ?.saving?.cloud === false,
+    "the map to stay out of the cloud",
+  );
+  expect(backend.projects.has(id)).toBe(false);
+  // Another device saved a different map under its id, such as a backup of
+  // it imported there, then the account keeps its maps in the cloud again.
+  backend.makeElsewhere(id, "Secret");
+  backend.preferencesOf(A.id).delete(all);
+  await page.reload();
+  await ready();
+  await page
+    .locator(".notice")
+    .getByText(
+      "Another device saved a different “Secret” to Mindgrab Cloud. This device's is “Secret (kept from this device)”.",
+      { exact: true },
+    )
+    .waitFor();
+  const kept = await call("id");
+  expect(kept).not.toBe(id);
+  await page.getByText("Mine", { exact: true }).waitFor();
+  await eventually(async () => {
+    // Registered first, then saved.
+    const doc = backend.projects.get(kept)?.doc;
+    return (
+      !!doc?.ready && doc.view().nodes.some((node) => node.text === "Mine")
+    );
+  }, "this device's map to reach the cloud as the kept copy");
+  // Neither map took the other's ideas.
+  expect(roots(kept)).toBe(1);
+  expect(roots(id)).toBe(1);
+  expect(
+    backend.projects
+      .get(id)
+      ?.doc.view()
+      .nodes.map((node) => node.text),
+  ).toEqual(["Secret"]);
+  // The cloud's map comes down beside it.
+  await refreshAccount();
+  await eventually(
+    async () => (await accountMapIds()).includes(id),
+    "the cloud's map to come down",
+  );
+});
+
+test("a map another device keeps in the cloud, unlike the account's other maps, is not deleted here", async () => {
+  const all = preferenceKey({
+    scope: "global",
+    projectId: null,
+    name: "saveInCloud",
+  });
+  backend
+    .preferencesOf(A.id)
+    .set(all, preferenceRow("global", null, "saveInCloud", false));
+  await login();
+  const plan = crypto.randomUUID();
+  // The map's own switch reaches the account just after the map does: this
+  // device reads the map before it learns the map stays in the cloud.
+  backend.onRead = (id) => {
+    if (id !== plan) return;
+    backend.onRead = undefined;
+    backend
+      .preferencesOf(A.id)
+      .set(
+        preferenceKey({ scope: "map", projectId: plan, name: "saveInCloud" }),
+        preferenceRow("map", plan, "saveInCloud", true),
+      );
+  };
+  backend.makeElsewhere(plan, "Plan");
+  await refreshAccount();
+  await eventually(
+    async () => (await accountMapIds()).includes(plan),
+    "the map to come down",
+  );
+  // Well past this device's next look at its maps.
+  await page.waitForTimeout(6000);
+  expect(backend.projects.has(plan)).toBe(true);
+  expect(backend.deletions.map((entry) => entry.projectId)).not.toContain(plan);
 });
 
 test("a map deleted on another device leaves this one within seconds, though it isn't open", async () => {
@@ -1963,6 +2081,18 @@ test("cloud saving off for all maps applies to a map without its own, until the 
   await page.getByText("This map has its own saving.").waitFor();
   await cloudSaved();
   expect(backend.projects.has(id)).toBe(true);
+  // Before the map did: the account's other devices leave it in the cloud.
+  expect(
+    backend.registeredWith
+      .get(id)
+      ?.some(
+        (row) =>
+          row.scope === "map" &&
+          row.projectId === id &&
+          row.name === "saveInCloud" &&
+          row.value === true,
+      ),
+  ).toBe(true);
   await eventually(
     async () =>
       cloudPreferences().some(

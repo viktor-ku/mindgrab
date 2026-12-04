@@ -101,6 +101,37 @@ function committedVersion(id: string, snapshot: Uint8Array) {
     remote.destroy();
   }
 }
+// The peers whose changes a native version holds. Its keys are strings, so
+// no peer loses precision.
+const peersOf = (version: Uint8Array) =>
+  Object.keys(JSON.parse(new TextDecoder().decode(version)));
+// Whether `data`, the cloud's copy of the document's map, is a different map
+// under the same id: neither holds a single change the other made. A backup
+// imports as new changes, so a backup of a map that never reached the cloud,
+// imported on another device and saved to the cloud from there, is one. An
+// answer that builds on changes the cloud copy lacks shares history.
+function foreignCopy(doc: ProjectDocument, data: Uint8Array) {
+  if (!doc.ready || !data.length) return false;
+  let remote: ProjectDocument;
+  try {
+    remote = openProjectDocument(doc.id, [data]);
+  } catch {
+    return false;
+  }
+  try {
+    const theirs = new Set(peersOf(remote.native().version()));
+    const ours = peersOf(doc.native().version());
+    return (
+      theirs.size > 0 &&
+      ours.length > 0 &&
+      !ours.some((peer) => theirs.has(peer))
+    );
+  } finally {
+    remote.destroy();
+  }
+}
+// Thrown by a read that found the cloud copy is another map; see `foreignCopy`.
+class ForeignCopy extends Error {}
 // Whether the document holds anything the cloud copy at `committed` lacks.
 function unsaved(doc: ProjectDocument, committed?: Uint8Array) {
   return doc.ready && (!committed || committed.join(",") !== doc.version());
@@ -123,8 +154,14 @@ export interface SyncOptions {
   revision?: string;
   // The map was deleted on another device, and the changes made here that
   // the cloud never got are kept in a new map: the deleted map's name, and
-  // the new map's.
-  onKept?: (name: string, kept: { id: string; name: string }) => void;
+  // the new map's. `foreign`: the map was not deleted, but another device
+  // saved a different map under its id, and this device's map is kept in the
+  // new map whole.
+  onKept?: (
+    name: string,
+    kept: { id: string; name: string },
+    foreign?: boolean,
+  ) => void;
   // Whether something is being typed into the map that it does not hold
   // yet, such as a new name: a change of its own for `onKept`.
   drafting?: () => boolean;
@@ -338,6 +375,7 @@ export class ProjectSync {
         try {
           await this.#sync(signal);
         } catch (error) {
+          if (error instanceof ForeignCopy) return this.#foreign(signal);
           if (!(error instanceof SyncError && error.code === "project_deleted"))
             throw error;
           await this.#deletedElsewhere(signal);
@@ -389,7 +427,24 @@ export class ProjectSync {
     this.#setStatus({ status: "disabled" });
     if (kept) this.#options.onKept?.(projectName(doc) ?? "", kept);
   }
-  async #sync(signal: AbortSignal) {
+  // Another device saved a different map under this map's id; see
+  // `foreignCopy`. Merging the two would show every idea of both. This
+  // device's map goes on, whole, in a new map beside it, and leaves the id to
+  // the cloud's, which comes down with the next listing (see
+  // `discoverProjects`).
+  async #foreign(signal: AbortSignal) {
+    this.#alive(signal);
+    const { id, doc } = this.handle;
+    const kept = await this.repository.keep(id, doc);
+    await this.repository.remove(id, {
+      elsewhere: true,
+      kept: kept.id,
+      foreign: true,
+    });
+    this.#setStatus({ status: "disabled" });
+    this.#options.onKept?.(projectName(doc) ?? "", kept, true);
+  }
+  async #sync(signal: AbortSignal): Promise<void> {
     // A map deleted here, perhaps in another tab, is not saved again: that
     // would register it anew and bring its cloud copy back.
     if (await this.repository.isDeleted(this.handle.id)) {
@@ -408,6 +463,9 @@ export class ProjectSync {
         // its other devices keep theirs rather than delete them.
         await this.repository.preferences.sync(this.api, signal);
         signal.throwIfAborted();
+        // The account keeps the map in the cloud after all, such as one
+        // another device just put there: its copy stays, and this one syncs.
+        if (this.handle.saving.cloud) return this.#sync(signal);
         await this.api.remove(this.handle.id, signal);
         signal.throwIfAborted();
         await this.repository.markUnregistered(this.handle.id);
@@ -436,6 +494,16 @@ export class ProjectSync {
       this.#registrationStarted = true;
       await this.repository.markCloudAttempted(this.handle.id);
       this.#alive(signal);
+      // A map whose own switch keeps it in the cloud, unlike the account's
+      // other maps, says so before it appears there: the account's other
+      // devices would otherwise take it for one to keep out, and delete it.
+      if (
+        (await this.repository.preferences.levels(this.handle.id)).map
+          .saveInCloud !== undefined
+      ) {
+        await this.repository.preferences.sync(this.api, signal);
+        this.#alive(signal);
+      }
       const createdAt = await this.repository.createdAt(this.handle.id);
       this.#alive(signal);
       await this.api.register(this.handle.id, signal, { createdAt });
@@ -547,6 +615,9 @@ export class ProjectSync {
     let version: Uint8Array | undefined;
     if (update || reply.data) {
       const data = decodeBase64(reply.data);
+      // Without a marker, this device has not read the cloud copy since it
+      // registered the map: the copy may be another map's.
+      if (!this.#cloud && foreignCopy(doc, data)) throw new ForeignCopy();
       try {
         doc.merge(data, ORIGIN.remote);
       } catch (error) {

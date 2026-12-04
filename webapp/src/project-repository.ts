@@ -43,6 +43,9 @@ interface DeletedMark {
   // The map this device kept of it, holding the changes made here that the
   // cloud never got; see `ProjectRepository.keep`.
   kept?: string;
+  // Not deleted: another device saved a different map under its id, and
+  // `kept` is this device's map, whole (see `foreignCopy` in project-sync.ts).
+  foreign?: boolean;
 }
 // What a map imported under a fresh id, because the id its backup names was
 // taken elsewhere, took instead; see `ProjectRepository.importedAs`.
@@ -1275,9 +1278,13 @@ export class ProjectRepository {
   // deleted it on another device, so no cloud copy is left to delete.
   async remove(
     id: string,
-    { elsewhere = false, kept }: { elsewhere?: boolean; kept?: string } = {},
+    {
+      elsewhere = false,
+      kept,
+      foreign,
+    }: { elsewhere?: boolean; kept?: string; foreign?: boolean } = {},
   ) {
-    await this.markDeleted(id, { elsewhere, kept });
+    await this.markDeleted(id, { elsewhere, kept, foreign });
     if (this.#latest === id) this.#latest = undefined;
     this.#memoryEntries.delete(id);
     this.#volatile.delete(id);
@@ -1301,11 +1308,20 @@ export class ProjectRepository {
   // opened, and its cloud copy is still deleted on a later visit.
   async markDeleted(
     id: string,
-    { elsewhere = false, kept }: { elsewhere?: boolean; kept?: string } = {},
+    {
+      elsewhere = false,
+      kept,
+      foreign,
+    }: { elsewhere?: boolean; kept?: string; foreign?: boolean } = {},
   ) {
     this.#assertOpen();
     const mark: DeletedMark = elsewhere
-      ? { cloud: false, elsewhere, ...(kept && { kept }) }
+      ? {
+          cloud: false,
+          elsewhere,
+          ...(kept && { kept }),
+          ...(foreign && { foreign }),
+        }
       : { cloud: this.scope.namespace !== ANONYMOUS_NAMESPACE };
     await this.#catalog.updatePreference(
       `${DELETED}${id}`,
@@ -1356,6 +1372,7 @@ export class ProjectRepository {
             cloud: !!mark?.cloud,
             ...(mark?.elsewhere && { elsewhere: true }),
             ...(typeof mark?.kept === "string" && { kept: mark.kept }),
+            ...(mark?.foreign && { foreign: true }),
           },
         ];
       }),
