@@ -1,2 +1,2 @@
-- use `bun --bun` for running things instead of node or npm
-- prefer git rebase over merge when getting the fresh branch
+- run things with `bun --bun`, not node or npm
+- rebase, don't merge, to refresh a branch
