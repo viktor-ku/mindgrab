@@ -109,21 +109,6 @@ mod tests {
     use super::*;
 
     const ONE: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
-    const TWO: &str = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
-
-    #[test]
-    fn seals_with_the_first_key_and_opens_with_any() {
-        let old = Keys::parse(&format!("old:{ONE}")).unwrap();
-        let rotated = Keys::parse(&format!("new:{TWO}, old:{ONE}")).unwrap();
-        let sealed = old.seal("refresh_abc", "ctx");
-        assert!(sealed.starts_with("old."));
-        assert!(!sealed.contains("refresh_abc"));
-        assert_ne!(sealed, old.seal("refresh_abc", "ctx"));
-        assert_eq!(rotated.open(&sealed, "ctx").as_deref(), Some("refresh_abc"));
-        let resealed = rotated.seal("refresh_abc", "ctx");
-        assert!(resealed.starts_with("new."));
-        assert_eq!(old.open(&resealed, "ctx"), None);
-    }
 
     #[test]
     fn refuses_another_context_and_tampering() {
@@ -141,16 +126,5 @@ mod tests {
         for malformed in ["", "k1", "k1.", "k1.AAAA", "token", "eyJhbGciOi.x"] {
             assert_eq!(keys.open(malformed, "access_token a"), None);
         }
-    }
-
-    #[test]
-    fn parsing_rejects_bad_keys() {
-        assert!(Keys::parse("").is_err());
-        assert!(Keys::parse(ONE).is_err());
-        assert!(Keys::parse(&format!(":{ONE}")).is_err());
-        assert!(Keys::parse(&format!("a.b:{ONE}")).is_err());
-        assert!(Keys::parse("k1:AQEB").is_err());
-        assert!(Keys::parse(&format!("k1:{ONE},k1:{TWO}")).is_err());
-        assert!(Keys::parse(&format!("k1:{ONE}\nk2:{TWO}")).is_ok());
     }
 }

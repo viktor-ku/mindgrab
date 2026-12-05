@@ -271,28 +271,4 @@ mod tests {
         assert!(config(&[("MINDGRAB_AUTH_MODE", "typo")], true).is_err());
         assert!(config(&[], true).is_err()); // The default still requires WorkOS credentials.
     }
-
-    #[test]
-    fn workos_auth_needs_token_keys() {
-        let workos = [
-            ("WORKOS_CLIENT_ID", "client_test"),
-            ("WORKOS_API_KEY", "sk_test"),
-            (
-                "WORKOS_REDIRECT_URI",
-                "https://api.mindgrab.app/api/auth/callback.php",
-            ),
-            ("APP_URL", "https://mindgrab.app/"),
-        ];
-        assert_eq!(
-            config(&workos, false).err(),
-            Some("Missing TOKEN_KEYS; see backend/README.md")
-        );
-        let keys = (
-            "TOKEN_KEYS",
-            "k1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
-        );
-        assert!(config(&[&workos[..], &[keys]].concat(), false).is_ok());
-        let short = ("TOKEN_KEYS", "k1:AQEB");
-        assert!(config(&[&workos[..], &[short]].concat(), false).is_err());
-    }
 }

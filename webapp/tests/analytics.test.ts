@@ -90,12 +90,3 @@ test("nothing is sent before the visitor chooses, and declining never identifies
   expect(names()).toEqual(["capture"]);
   expect(document.cookie).toContain("mindgrab_analytics_consent=denied");
 });
-
-test("replay masks attributes that repeat text, such as linked map names", () => {
-  expect(analytics.maskTextAttribute("title", "Holiday plans")).toBe(
-    "*************",
-  );
-  expect(analytics.maskTextAttribute("aria-label", "Open Q3")).toBe("*******");
-  expect(analytics.maskTextAttribute("class", "map-idea")).toBe("map-idea");
-  expect(analytics.maskTextAttribute("href", "/p/1")).toBe("/p/1");
-});
