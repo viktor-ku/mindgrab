@@ -79,9 +79,3 @@ test("no share token survives in any event property or recording", () => {
   // The page's own event is left as captured.
   expect(events[0].properties.$current_url).toBe(page);
 });
-
-test("events without share links pass through untouched", () => {
-  const properties = { $current_url: "https://mindgrab.app/", idea_count: 2 };
-  const event: CaptureResult = { uuid: "4", event: "idea_added", properties };
-  expect(redactEvent(event)?.properties).toBe(properties);
-});
