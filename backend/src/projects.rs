@@ -246,7 +246,8 @@ pub async fn health(axum::extract::State(app): AppState) -> Response {
 fn body_limit(method: &str) -> (usize, Duration) {
     match method {
         // The slack lets the shared core, not this limit, refuse a snapshot that
-        // is only just too large. A full snapshot takes a minute at 1.4 Mbit/s.
+        // is only just too large. Real maps are far smaller; the deadline, not
+        // the size, bounds how long a slow client holds the buffer.
         "mergeProject" => (
             mindgrab_state::MAX_SNAPSHOT_BYTES + 4096,
             Duration::from_secs(60),

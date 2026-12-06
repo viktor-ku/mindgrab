@@ -336,20 +336,10 @@ impl Project {
     }
 
     /// Validate on a disposable replica first, so rejected input cannot mutate
-    /// the accepted document or its local undo history.
+    /// the accepted document or its local undo history. Only the bytes that
+    /// arrive are held to `MAX_SNAPSHOT_BYTES`: the server checks what it
+    /// stores, and a map in a browser runs out of memory long before then.
     pub fn merge(&mut self, bytes: &[u8]) -> Result<()> {
-        self.import(bytes, true)
-    }
-
-    /// Replays a row of this document's own journal. The size of what it
-    /// holds was checked when it was written, against an estimate that skips
-    /// a full export per edit, so the whole is not measured again: a map
-    /// that was accepted always reopens. Its structure is still validated.
-    pub fn restore(&mut self, bytes: &[u8]) -> Result<()> {
-        self.import(bytes, false)
-    }
-
-    fn import(&mut self, bytes: &[u8], limit: bool) -> Result<()> {
         check_size(bytes)?;
         // This document was validated when it was accepted, so the replica
         // only has to check what it is with the update.
@@ -359,9 +349,6 @@ impl Project {
             return Err(StateError::MissingDependencies);
         }
         candidate.view()?;
-        if limit {
-            candidate.snapshot()?;
-        }
         self.forget();
         self.doc.import(bytes)?;
         Ok(())

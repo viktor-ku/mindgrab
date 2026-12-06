@@ -41,8 +41,6 @@ export const LIMITS = {
   nameBytes: 200,
   // MAX_GAP in Rust: the most space one gap keeps.
   gap: 1e9,
-  // MAX_SNAPSHOT_BYTES in Rust: the largest whole document.
-  snapshotBytes: 10 * 1024 * 1024,
 } as const;
 export const ORIGIN = {
   create: Symbol("create"),
@@ -312,31 +310,16 @@ export class ProjectDocument {
     }
     return result;
   }
-  // What listeners last heard: the version it brought them to, and about how
-  // large the whole document was then, at most.
-  #published?: { version: Uint8Array; size: number };
+  // The version listeners last heard of.
+  #published?: Uint8Array;
   // Everything since listeners last heard, so an edit to a large map costs
   // what the edit does, and an earlier change that failed partway still
   // reaches them. Without such a version it is the whole document.
   #publish() {
-    const published = this.#published;
-    let bytes: Uint8Array;
-    let size: number;
-    if (published) {
-      bytes = this.native().updatesSince(published.version);
-      // A whole document holds what an update adds twice, as history and
-      // as state, so it grows by about twice the update; four times and
-      // 1 KiB bounds it (see a_snapshot_grows_by_at_most_four_times_an_update
-      // in mindgrab-state). One that may have outgrown the limit, which a
-      // replica replaying the update would refuse, is exported in full, and
-      // the export refuses it before anyone hears of it.
-      size = published.size + 4 * bytes.length + 1024;
-      if (size > LIMITS.snapshotBytes) size = this.snapshot().length;
-    } else {
-      bytes = this.snapshot();
-      size = bytes.length;
-    }
-    this.#published = { version: this.native().version(), size };
+    const bytes = this.#published
+      ? this.native().updatesSince(this.#published)
+      : this.snapshot();
+    this.#published = this.native().version();
     return bytes;
   }
   dispatch(command: Command): CommandResult {
@@ -364,16 +347,6 @@ export class ProjectDocument {
     if (!bytes.length) return;
     this.change(() => {
       if (this.#state) this.#state.merge(bytes);
-      else this.#state = WasmState.fromSnapshot(bytes);
-    }, origin);
-  }
-  // Replays a row of this map's own journal. Its size was checked when it was
-  // written (see #publish), so it is not measured again: what was accepted
-  // always reopens.
-  restore(bytes: Uint8Array, origin: unknown = ORIGIN.persistence) {
-    if (!bytes.length) return;
-    this.change(() => {
-      if (this.#state) this.#state.restore(bytes);
       else this.#state = WasmState.fromSnapshot(bytes);
     }, origin);
   }
@@ -408,18 +381,6 @@ export function openProjectDocument(
   const doc = new ProjectDocument(id);
   try {
     for (const bytes of snapshots) doc.merge(bytes, origin);
-    if (doc.ready) doc.clearHistory();
-    return doc;
-  } catch (error) {
-    doc.destroy();
-    throw error;
-  }
-}
-// Opens a map from the rows of its own journal.
-export function restoreProjectDocument(id: string, rows: Iterable<Uint8Array>) {
-  const doc = new ProjectDocument(id);
-  try {
-    for (const bytes of rows) doc.restore(bytes);
     if (doc.ready) doc.clearHistory();
     return doc;
   } catch (error) {

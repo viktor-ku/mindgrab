@@ -5,7 +5,9 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const MAX_NODES: usize = 10_000;
 pub const MAX_TEXT_UTF16: usize = 65_536;
 pub const MAX_NAME_BYTES: usize = 200;
-pub const MAX_SNAPSHOT_BYTES: usize = 10 * 1024 * 1024;
+/// The largest document the server receives or stores, kept below the most a
+/// Postgres value can hold. No map is expected to come near it.
+pub const MAX_SNAPSHOT_BYTES: usize = 1_000_000_000;
 /// The longest head a version is named by. One id takes at most 31 bytes, so
 /// only a document with over a hundred concurrent latest changes exceeds it.
 pub const MAX_HEAD_BYTES: usize = 4096;

@@ -128,7 +128,7 @@ webapp sends the full snapshot. A map whose `saveInCloud` is false gets 422
 `cloud_disabled`. Preferences live in `mindgrab_loro.preferences`, at most 50,000
 per account.
 
-Bodies are read only after the session check. Limits: 10 MiB for `mergeProject`,
+Bodies are read only after the session check. Limits: 1 GB for `mergeProject`,
 2 MiB for `commandProject`, 512 KiB for `setPreferences`, 16 KiB otherwise (413
 `payload_too_large`), with 10–60 second deadlines (408 `request_timeout`). Pool
 connections time out locks after 5 s and statements after 15 s.
