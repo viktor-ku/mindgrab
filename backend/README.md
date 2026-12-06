@@ -130,8 +130,10 @@ per account.
 
 Bodies are read only after the session check. Limits: 1 GB for `mergeProject`,
 2 MiB for `commandProject`, 512 KiB for `setPreferences`, 16 KiB otherwise (413
-`payload_too_large`), with 10–60 second deadlines (408 `request_timeout`). Pool
-connections time out locks after 5 s and statements after 15 s.
+`payload_too_large`), with 10–60 second deadlines (408 `request_timeout`). All
+`mergeProject` bodies together hold at most 256 MiB at once: a larger one gets 413,
+one that finds no room 503 `busy`. Pool connections time out locks after 5 s and
+statements after 15 s.
 
 ## Apache and PHP disguise
 

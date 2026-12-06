@@ -647,8 +647,13 @@ class ProjectSession {
   #persist(update: Uint8Array) {
     if (!this.#local || this.#changingStorage) return;
     const persistence = this.#persistence as PersistenceConnection;
-    if (this.#failure || this.#disconnected || !persistence?.db) {
-      this.#requestFull().catch(() => {});
+    if (
+      this.#failure ||
+      this.#standingIn ||
+      this.#disconnected ||
+      !persistence?.db
+    ) {
+      this.#standIn();
       return;
     }
     this.#unwritten.push(update);
@@ -686,18 +691,19 @@ class ProjectSession {
         if (!this.#unwritten.length) return;
         if (
           this.#failure ||
+          this.#standingIn ||
           this.#disconnected ||
           this.#persistence !== persistence ||
           !persistence.db
         ) {
           this.#unwritten = [];
-          this.#requestFull().catch(() => {});
+          this.#standIn();
         } else this.#append(persistence);
       },
       () => {
         this.#appending = false;
         this.#unwritten = [];
-        this.#requestFull().catch(() => {});
+        this.#standIn();
       },
     );
   }
@@ -732,6 +738,17 @@ class ProjectSession {
     this.#fullChain = write.catch(() => {});
     this.#track(write, true);
     return write;
+  }
+  // Updates that only a pending full-state write stores. Until it commits,
+  // later updates go to it too: an append of one could commit while that
+  // write still fails, and store an update without one it builds on.
+  #standingIn = 0;
+  #standIn() {
+    this.#standingIn++;
+    const done = () => {
+      this.#standingIn--;
+    };
+    this.#requestFull().then(done, done);
   }
 
   // Same-store readwrite transactions run in creation order, so everything

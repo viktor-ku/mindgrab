@@ -1245,6 +1245,10 @@ impl Project {
         let mut found = Vec::new();
         for id in changed {
             if !tree.contains(*id) || self.is_blank(*id)? {
+                // A shown node that became blank leaves the view.
+                if sent.stables.contains_key(id) {
+                    return Ok(None);
+                }
                 continue;
             }
             let data = self.data_of(*id)?;
@@ -1259,8 +1263,9 @@ impl Project {
             }
             match sent.ids.get(&data.stable) {
                 Some(shown) if shown == id => found.push(data),
-                // The same id twice: the view shows the other.
-                Some(_) => {}
+                // The same id twice: the view shows the other, unless this
+                // one's id just changed to it, so the whole view is compared.
+                Some(_) => return Ok(None),
                 None if tree.is_node_deleted(id)? => {}
                 None => return Ok(None),
             }

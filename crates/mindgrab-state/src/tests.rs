@@ -404,3 +404,56 @@ fn a_node_whose_id_another_replica_changed_is_found_by_its_new_id() {
     reader.follow(&project);
     reader.assert_matches(&project);
 }
+
+/// Changes a node's stable id, or removes it, as another replica would.
+fn merge_id(project: &mut Project, node: TreeID, id: Option<&str>) {
+    let other = LoroDoc::new();
+    other.import(&project.snapshot().unwrap()).unwrap();
+    let meta = other.get_tree("nodes").get_meta(node).unwrap();
+    match id {
+        Some(id) => meta.insert("id", id).unwrap(),
+        None => meta.delete("id").unwrap(),
+    }
+    other.commit();
+    let update = other
+        .export(ExportMode::updates(&project.doc.oplog_vv()))
+        .unwrap();
+    project.merge(&update).unwrap();
+}
+
+#[test]
+fn a_shown_leaf_whose_id_another_replica_removed_leaves_the_view() {
+    let mut project = Project::new("Ids").unwrap();
+    let root = create(&mut project, None, "root");
+    let leaf = create(&mut project, Some(&root), "leaf");
+    let mut reader = Reader {
+        nodes: HashMap::new(),
+        roots: Vec::new(),
+    };
+    reader.follow(&project);
+    let node = project.node(&leaf).unwrap();
+    merge_id(&mut project, node, None);
+    reader.follow(&project);
+    reader.assert_matches(&project);
+}
+
+#[test]
+fn a_hidden_duplicate_that_takes_a_shown_id_is_read_in_its_place() {
+    let mut project = Project::new("Ids").unwrap();
+    let shown = create(&mut project, None, "shown");
+    let hidden = create(&mut project, None, "hidden");
+    let last = create(&mut project, None, "last");
+    let mut reader = Reader {
+        nodes: HashMap::new(),
+        roots: Vec::new(),
+    };
+    let node = project.node(&hidden).unwrap();
+    // The second root takes the first one's id, so the view hides it.
+    merge_id(&mut project, node, Some(&shown));
+    reader.follow(&project);
+    reader.assert_matches(&project);
+    // Then it takes the last one's id, and comes before it.
+    merge_id(&mut project, node, Some(&last));
+    reader.follow(&project);
+    reader.assert_matches(&project);
+}
