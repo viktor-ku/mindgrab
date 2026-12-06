@@ -26,8 +26,9 @@ export function bindTextarea(
     field === "note"
       ? doc.native().resolveNoteCursor(id, bytes)
       : doc.native().resolveCursor(id, bytes);
-  let base = doc.snapshot();
-  let synced = doc.view().nodes.find((node) => node.id === id)?.[field] ?? "";
+  // The version the text was last read at, which a draft applies against.
+  let base = doc.native().version();
+  let synced = doc.field(id, field) ?? "";
   let active = false;
   let applying = false;
   let selection:
@@ -55,10 +56,10 @@ export function bindTextarea(
     }
   };
   function render(caret?: number) {
-    const next = doc.view().nodes.find((node) => node.id === id)?.[field];
+    const next = doc.field(id, field);
     if (next === undefined) return;
     synced = next;
-    base = doc.snapshot();
+    base = doc.native().version();
     if (input.value !== next) {
       let start = caret;
       let end = caret;

@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{OnceCell, watch};
+use tokio::sync::{OnceCell, Semaphore, SemaphorePermit, watch};
 use uuid::Uuid;
 
 #[derive(FromRow)]
@@ -246,7 +246,8 @@ pub async fn health(axum::extract::State(app): AppState) -> Response {
 fn body_limit(method: &str) -> (usize, Duration) {
     match method {
         // The slack lets the shared core, not this limit, refuse a snapshot that
-        // is only just too large. A full snapshot takes a minute at 1.4 Mbit/s.
+        // is only just too large. Real maps are far smaller; the deadline, not
+        // the size, bounds how long a slow client holds the buffer.
         "mergeProject" => (
             mindgrab_state::MAX_SNAPSHOT_BYTES + 4096,
             Duration::from_secs(60),
@@ -259,17 +260,46 @@ fn body_limit(method: &str) -> (usize, Duration) {
         _ => (16 * 1024, Duration::from_secs(10)),
     }
 }
+fn declared(headers: &HeaderMap) -> Option<usize> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+}
 /// Refuses a body declared larger than the method's limit, before a byte of it
 /// is read.
 fn declared_within(method: &str, headers: &HeaderMap) -> Result<()> {
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok());
-    if declared.is_some_and(|length| length > body_limit(method).0) {
+    if declared(headers).is_some_and(|length| length > body_limit(method).0) {
         return Err(too_large());
     }
     Ok(())
+}
+/// The most all `mergeProject` bodies being read or merged may hold at once.
+/// Real maps are a few megabytes; this keeps a few large uploads, or many
+/// concurrent ones, from exhausting the server's memory.
+const MAX_BUFFERED_MERGE_BYTES: usize = 256 * 1024 * 1024;
+const BUDGET_UNIT: usize = 1024;
+pub(crate) fn merge_budget() -> Semaphore {
+    Semaphore::new(MAX_BUFFERED_MERGE_BYTES / BUDGET_UNIT)
+}
+/// Reserves room for a merge body in that budget until the request ends, and
+/// returns how much of it may be read. A body of unknown length is charged the
+/// whole budget. One larger than the budget could never be held, so it is too
+/// large; while others hold the room, the client is told to retry.
+fn reserve_merge<'a>(
+    app: &'a Backend,
+    headers: &HeaderMap,
+) -> Result<(SemaphorePermit<'a>, usize)> {
+    let bytes = declared(headers).unwrap_or(MAX_BUFFERED_MERGE_BYTES);
+    if bytes > MAX_BUFFERED_MERGE_BYTES {
+        return Err(too_large());
+    }
+    let units = bytes.div_ceil(BUDGET_UNIT).max(1) as u32;
+    let held = app
+        .merge_budget
+        .try_acquire_many(units)
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
+    Ok((held, bytes))
 }
 fn too_large() -> ApiError {
     ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
@@ -277,8 +307,11 @@ fn too_large() -> ApiError {
 /// Reads a body up to the method's limit and within its time, so a client that
 /// sends slowly cannot keep the buffer for long.
 async fn read(method: &str, body: Body) -> Result<Bytes> {
+    read_up_to(method, body, body_limit(method).0).await
+}
+async fn read_up_to(method: &str, body: Body, most: usize) -> Result<Bytes> {
     let (limit, time) = body_limit(method);
-    tokio::time::timeout(time, axum::body::to_bytes(body, limit))
+    tokio::time::timeout(time, axum::body::to_bytes(body, limit.min(most)))
         .await
         .map_err(|_| ApiError::new(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
         .map_err(|_| too_large())
@@ -315,7 +348,13 @@ pub async fn rpc(
         _ => unreachable!(),
     }
     let user = app.auth.identify(&headers).await?;
-    let body = read(method, body).await?;
+    // Held until the response, so the room covers the merge as well.
+    let (_held, body) = if method == "mergeProject" {
+        let (held, most) = reserve_merge(&app, &headers)?;
+        (Some(held), read_up_to(method, body, most).await?)
+    } else {
+        (None, read(method, body).await?)
+    };
     match method {
         "createProject" => {
             let args: Create = parse(&headers, &body)?;
@@ -619,7 +658,11 @@ async fn merge(
             let changed = prior.is_none() || before != project.version();
             let snapshot = match prior {
                 Some(prior) if !changed => prior,
-                _ => project.snapshot()?,
+                _ => {
+                    let snapshot = project.snapshot()?;
+                    mindgrab_state::check_size(&snapshot)?;
+                    snapshot
+                }
             };
             Ok((snapshot, view.name, changed, project.head()))
         })

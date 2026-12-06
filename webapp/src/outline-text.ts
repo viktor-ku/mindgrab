@@ -17,16 +17,20 @@ export interface OutlineEntry {
 // survive cut and paste inside Mindgrab.
 export const BRANCH_MIME = "application/x-mindgrab-branch";
 
+// Text and notes come from `text` and `note`: the map's shape keeps neither
+// up to date while they are written.
 export function branchEntry(
   node: MindMapNode,
   text: (id: string) => string,
+  note: (id: string) => string,
 ): OutlineEntry {
+  const written = note(node.id);
   return {
     text: text(node.id),
-    ...(node.note && { note: node.note }),
+    ...(written && { note: written }),
     ...(node.color && { color: node.color }),
     ...(node.map && { map: node.map }),
-    children: (node.next ?? []).map((child) => branchEntry(child, text)),
+    children: (node.next ?? []).map((child) => branchEntry(child, text, note)),
   };
 }
 

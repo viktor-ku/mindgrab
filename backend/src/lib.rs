@@ -34,6 +34,7 @@ pub struct Backend {
     pub config: Config,
     pub changes: broadcast::Sender<String>,
     compute: Compute,
+    merge_budget: tokio::sync::Semaphore,
     share_builds: projects::ShareBuilds,
     shared_links: projects::SharedLinks,
 }
@@ -62,6 +63,7 @@ impl Backend {
             config,
             changes,
             compute: Compute::new(),
+            merge_budget: projects::merge_budget(),
             share_builds: Default::default(),
             shared_links: Default::default(),
         });

@@ -22,11 +22,13 @@ import type { PreferenceTab } from "./app-search";
 import { catalogKey, QUICK_RETRIES, saveRetryDelay } from "./query-client";
 import {
   batch,
+  createComputed,
   createEffect,
   createMemo,
   createRoot as createReactiveRoot,
   createSignal,
   For,
+  mapArray,
   on,
   onCleanup,
   onMount,
@@ -73,6 +75,8 @@ import {
   translateSubtree,
 } from "./project-document";
 import type { ForestNode } from "./project-document";
+import { collapsedLabel, IDEA_CLASS, ideaKey, measureIdeas } from "./idea-size";
+import type { IdeaShape } from "./idea-size";
 import { createProjectView } from "./project-view";
 import {
   adoptLegacyPreferences,
@@ -204,6 +208,7 @@ import type {
   MindMapNode,
   NodePosition,
   NodeSize,
+  NodeSizes,
 } from "./mind-map";
 import { backendDeployment } from "./backend";
 import {
@@ -477,12 +482,12 @@ export function Node(props: {
     // biome-ignore lint/a11y/noStaticElementInteractions: The wrapper handles pointer dragging and bubbled clicks from its button.
     <div
       ref={container}
-      class="map-node cursor-pointer select-none absolute w-max leading-6"
+      class={`${IDEA_CLASS.node} cursor-pointer select-none`}
       classList={{
         "map-node-dragging": props.dragging,
-        "map-node-root": props.root,
-        "max-w-56": !props.map,
-        "max-w-72 map-idea": !!props.map,
+        [IDEA_CLASS.root]: props.root,
+        [IDEA_CLASS.plain]: !props.map,
+        [IDEA_CLASS.map]: !!props.map,
       }}
       data-map-link={props.map?.kind}
       data-no-pan
@@ -517,7 +522,7 @@ export function Node(props: {
       <div
         // One class string: Solid rewrites it when the fill changes, which
         // would drop a class added through classList.
-        class={`map-node-card relative flex items-center gap-2 box-border border ${look().class}${props.selected ? " map-node-selected" : props.hinted ? " map-node-hinted" : ""}`}
+        class={`${IDEA_CLASS.card} ${look().class}${props.selected ? " map-node-selected" : props.hinted ? " map-node-hinted" : ""}`}
         style={{ ...look().style, "min-height": `${NODE_MIN_HEIGHT}px` }}
       >
         <Show
@@ -535,7 +540,7 @@ export function Node(props: {
               }
               // Image export finds an idea's text by this.
               data-idea-text={props.map ? undefined : ""}
-              class={`min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-left cursor-pointer ${
+              class={`${IDEA_CLASS.text} cursor-pointer ${
                 props.readOnly
                   ? "rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
                   : "outline-none"
@@ -593,7 +598,7 @@ export function Node(props: {
           <button
             type="button"
             tabIndex={props.readOnly ? undefined : -1}
-            class="rounded-md border border-current/15 bg-current/8 px-1.5 text-[10px] leading-4 font-semibold whitespace-nowrap cursor-pointer hover:bg-current/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current"
+            class={`${IDEA_CLASS.collapse} cursor-pointer hover:bg-current/16 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current`}
             aria-label={`Expand ${props.descendants} ${props.descendants === 1 ? "idea" : "ideas"}`}
             title={
               props.readOnly
@@ -606,7 +611,7 @@ export function Node(props: {
               props.onToggleCollapse();
             })}
           >
-            +{props.descendants} {props.descendants === 1 ? "idea" : "ideas"}
+            {collapsedLabel(props.descendants)}
           </button>
         </Show>
         <Show when={props.map}>{(look) => <MapIdeaThumb look={look()} />}</Show>
@@ -2616,7 +2621,37 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
   const [contextMenu, setContextMenu] = createSignal<
     ContextMenuState | undefined
   >();
-  const [nodeSizes, setNodeSizes] = createSignal(new Map<string, NodeSize>());
+  // Every idea's size, with what it was measured from (see idea-size.ts).
+  // Ideas on screen report theirs; the rest are measured off screen. Layout
+  // reads it through `nodeSizes`, which changes whenever it does.
+  const ideaSizes = new Map<string, { key: string; size: NodeSize }>();
+  const [sizesVersion, setSizesVersion] = createSignal(0);
+  // Where ideas off screen are measured, and those waiting to be.
+  let measureHost: HTMLDivElement | undefined;
+  const ideaKeys = new Map<string, string>();
+  const unmeasured = new Map<string, { key: string; shape: IdeaShape }>();
+  let measuring = false;
+  const sizeReader: NodeSizes = {
+    get: (id) => ideaSizes.get(id)?.size,
+    // Ideas new since the last layout are measured before it places them,
+    // so it places them once, at their size.
+    missing: (ids) =>
+      untrack(() => {
+        // Not yet on the page: the first layout uses stand-in sizes.
+        if (!measureHost) return;
+        for (const id of ids) if (!unmeasured.has(id)) toMeasure(id);
+        measureUnmeasured(true);
+      }),
+  };
+  const nodeSizes = () => {
+    sizesVersion();
+    return sizeReader;
+  };
+  const changeSizes = (change: () => boolean) => {
+    if (change()) setSizesVersion((version) => version + 1);
+  };
+  // Ideas mounted on the canvas, which measure themselves.
+  const mountedIdeas = new Set<string>();
   const measuredSizes = new Map<string, NodeSize>();
   let sizeFrame: number | undefined;
   // ResizeObserver delivers one callback per mounted node. Publish their sizes
@@ -2627,20 +2662,20 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     sizeFrame = requestAnimationFrame(() => {
       sizeFrame = undefined;
       const live = details();
-      setNodeSizes((current) => {
-        let next = current;
+      changeSizes(() => {
+        let changed = false;
         for (const [id, size] of measuredSizes) {
           if (!live.has(id)) continue;
-          const previous = current.get(id);
+          const previous = ideaSizes.get(id);
           if (
-            previous?.width === size.width &&
-            previous?.height === size.height
+            previous?.size.width === size.width &&
+            previous?.size.height === size.height
           )
             continue;
-          if (next === current) next = new Map(current);
-          next.set(id, size);
+          ideaSizes.set(id, { key: ideaKeys.get(id) ?? "", size });
+          changed = true;
         }
-        return next;
+        return changed;
       });
       measuredSizes.clear();
     });
@@ -3907,6 +3942,182 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     const look = mapLook(map);
     return look.kind === "ready" ? look.name : "the map";
   };
+  // Off-screen ideas are measured again whenever what their size depends on
+  // changes, all that changed together in one layout (see idea-size.ts).
+  // Mounted ideas report their own size.
+  // `quiet`: for a layout reading sizes now, which needs no telling.
+  function measureUnmeasured(quiet = false) {
+    measuring = false;
+    if (!measureHost || !unmeasured.size) return;
+    const live = details();
+    const items = [...unmeasured].filter(([id]) => live.has(id));
+    unmeasured.clear();
+    const sizes = measureIdeas(
+      measureHost,
+      items.map(([, item]) => item.shape),
+    );
+    const write = () => {
+      for (const [index, [id, { key }]] of items.entries())
+        ideaSizes.set(id, { key, size: sizes[index] });
+      return items.length > 0;
+    };
+    if (quiet) write();
+    else changeSizes(write);
+  }
+  // Queues an idea to be measured as it is now.
+  function toMeasure(id: string) {
+    const shape = ideaShape(
+      id,
+      drawnAsRoot(id),
+      collapsedIds().has(id)
+        ? (details().get(id)?.descendants ?? 0)
+        : undefined,
+    );
+    unmeasured.set(id, { key: ideaKey(shape), shape });
+  }
+  // Ideas measured off screen before a font loaded were measured in a
+  // stand-in font, and their size depends on nothing that changed, so each
+  // font load measures again every idea not on the canvas.
+  const fontsLoaded = () =>
+    untrack(() => {
+      if (!measureHost) return;
+      for (const id of ideaKeys.keys())
+        if (!mountedIdeas.has(id)) toMeasure(id);
+      measureUnmeasured();
+    });
+  onMount(() => {
+    measureUnmeasured();
+    const fonts = document.fonts;
+    if (!fonts) return;
+    fonts.addEventListener("loadingdone", fontsLoaded);
+    onCleanup(() => fonts.removeEventListener("loadingdone", fontsLoaded));
+  });
+  // `root` and `collapsed` come from the whole map's details, which change
+  // with every idea added; they are read through their own memos so the rest
+  // isn't worked out again for every idea.
+  const ideaShape = (
+    id: string,
+    root: boolean,
+    collapsed: number | undefined,
+  ): IdeaShape => {
+    const text = view().text(id) || "New idea";
+    const map = view().map(id);
+    const look = map === undefined ? undefined : mapLook(map);
+    return {
+      text,
+      root,
+      note: !!view().note(id).trim(),
+      collapsed,
+      map: look && { kind: look.kind, subtitle: mapIdeaSubtitle(look, text) },
+    };
+  };
+  // Each idea watches only what its own size depends on, so typing in one
+  // idea measures that idea alone.
+  const layoutIdList = createMemo(() => [...visibleIds()]);
+  const sizeWatchers = mapArray(layoutIdList, (id) => {
+    const root = createMemo(() => drawnAsRoot(id));
+    const collapsed = createMemo(() =>
+      collapsedIds().has(id)
+        ? (details().get(id)?.descendants ?? 0)
+        : undefined,
+    );
+    createComputed(() => {
+      const shape = ideaShape(id, root(), collapsed());
+      const key = ideaKey(shape);
+      ideaKeys.set(id, key);
+      const known = ideaSizes.get(id);
+      if (known?.key === key) return;
+      if (known && mountedIdeas.has(id)) {
+        // Its ResizeObserver reports a new size, if there is one.
+        known.key = key;
+        return;
+      }
+      unmeasured.set(id, { key, shape });
+      if (!measuring) {
+        measuring = true;
+        queueMicrotask(measureUnmeasured);
+      }
+    });
+    onCleanup(() => ideaKeys.delete(id));
+  });
+  createComputed(sizeWatchers);
+
+  // The part of the map to mount: the view and most of a view around it, in
+  // map units. It stays put while the view is well inside it, so panning and
+  // zooming mount and unmount ideas in steps rather than on every frame.
+  const mountArea = createMemo<{
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  }>((previous) => {
+    const { width, height } = canvasSize();
+    const scale = zoom();
+    const origin = viewOrigin();
+    const x = origin.x - left() / scale;
+    const y = origin.y - top() / scale;
+    const halfWidth = width / 2 / scale;
+    const halfHeight = height / 2 / scale;
+    const around = (margin: number) => ({
+      left: x - halfWidth * (1 + margin),
+      right: x + halfWidth * (1 + margin),
+      top: y - halfHeight * (1 + margin),
+      bottom: y + halfHeight * (1 + margin),
+    });
+    const inner = around(0.5);
+    const outer = around(1.5);
+    if (
+      previous &&
+      previous.left <= inner.left &&
+      previous.right >= inner.right &&
+      previous.top <= inner.top &&
+      previous.bottom >= inner.bottom &&
+      previous.right - previous.left <= (outer.right - outer.left) * 1.5
+    )
+      return previous;
+    return outer;
+  });
+  const sameIds = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+  // Ideas on the canvas: those in the mount area, and any idea being worked
+  // on wherever it is.
+  const shownIds = createMemo<string[]>((previous = []) => {
+    const area = mountArea();
+    const always = new Set(
+      [
+        selectedId(),
+        draggingId(),
+        dropTarget()?.id,
+        hintedId(),
+        contextMenu()?.nodeId,
+      ].filter((id) => id !== undefined),
+    );
+    const ids: string[] = [];
+    for (const node of layout().nodes)
+      if (
+        always.has(node.id) ||
+        (node.x < area.right &&
+          node.x + node.width > area.left &&
+          node.y < area.bottom &&
+          node.y + node.height > area.top)
+      )
+        ids.push(node.id);
+    return sameIds(previous, ids) ? previous : ids;
+  });
+  // Links that cross the mount area, by the idea they lead to.
+  const shownLinkIds = createMemo<string[]>((previous = []) => {
+    const area = mountArea();
+    const ids: string[] = [];
+    for (const { from, to } of layout().connections)
+      if (
+        Math.min(from.x, to.x) < area.right &&
+        Math.max(from.x + from.width, to.x + to.width) > area.left &&
+        Math.min(from.y, to.y) < area.bottom &&
+        Math.max(from.y + from.height, to.y + to.height) > area.top
+      )
+        ids.push(to.id);
+    return sameIds(previous, ids) ? previous : ids;
+  });
   // The map the one selected idea stands for.
   const selectedMap = () => {
     const id = selectedId();
@@ -4981,11 +5192,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
             [...current].filter((key) => (ids.get(key)?.descendants ?? 0) > 0),
           ),
     );
-    setNodeSizes((current) =>
-      [...current.keys()].every((key) => ids.has(key))
-        ? current
-        : new Map([...current].filter(([key]) => ids.has(key))),
-    );
+    // Sizes of ideas no longer in the map are dropped; nothing reads them.
+    for (const key of ideaSizes.keys())
+      if (!ids.has(key)) ideaSizes.delete(key);
   });
 
   // Discards only the local preview; the document is left untouched.
@@ -5011,7 +5220,8 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       setSelectedId(undefined);
       setCollapsedIds(new Set<string>());
       setColorScope("node");
-      setNodeSizes(new Map());
+      ideaSizes.clear();
+      setSizesVersion((version) => version + 1);
       setLayoutAnchor(undefined);
       setLeft(0);
       setTop(0);
@@ -6978,7 +7188,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       e.preventDefault();
       const label = (key: string) => view().text(key);
       const text = nodes.map((node) => branchOutline(node, label)).join("\n");
-      const entries = nodes.map((node) => branchEntry(node, label));
+      const entries = nodes.map((node) =>
+        branchEntry(node, label, (key) => view().note(key)),
+      );
       e.clipboardData.setData("text/plain", text);
       // One branch is stored on its own, as earlier versions read it.
       e.clipboardData.setData(
@@ -8396,6 +8608,9 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
           </section>
         </Show>
       </div>
+      {/* Where ideas off screen are measured: outside the map layer, so its
+          zoom doesn't scale them, and never seen or reached. */}
+      <div ref={measureHost} class="map-measure" aria-hidden="true" inert />
       <div
         class="map-layer absolute w-full h-full origin-top-left"
         classList={{ "map-layer-easing": easingView() }}
@@ -8407,16 +8622,18 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
         }}
       >
         <MapLinks
-          ids={nodeIds()}
+          ids={shownLinkIds()}
           connection={(id) => connections().get(id)}
           style={preferences().linkStyle}
           color={(connection) =>
             shownColor(connection.to.id, connection.to.color)
           }
         />
-        <For each={nodeIds()}>
+        <For each={shownIds()}>
           {(id) => {
             const node = () => positionedNodes().get(id)!;
+            mountedIdeas.add(id);
+            onCleanup(() => mountedIdeas.delete(id));
             return (
               <Node
                 doc={session().doc}

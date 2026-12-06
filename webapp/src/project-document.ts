@@ -5,7 +5,9 @@ import type {
   Command,
   CommandResult,
   LegacyPreferences,
+  Node as RustNode,
   ProjectView as RustView,
+  ViewChanges,
 } from "./generated/mindgrab-state/model";
 import type { MindMapNode, NodePosition } from "./mind-map";
 import type { NodeColor } from "./node-colors";
@@ -83,7 +85,46 @@ export interface ForestNode {
   map?: string;
   children: ForestNode[];
 }
+// Hears each change as Loro bytes that bring a replica holding the previous
+// version up to this one: an update, or a whole snapshot for a document that
+// had nothing before.
 export type SnapshotListener = (snapshot: Uint8Array, origin: unknown) => void;
+
+// The view as this document last read it from Rust, kept up to date change
+// by change.
+interface Mirror {
+  version: string;
+  format: string;
+  schemaVersion: number;
+  name: string;
+  legacy?: LegacyPreferences;
+  roots: string[];
+  nodes: Map<string, RustNode>;
+}
+// How the view changed between two versions, for a reader that keeps up.
+export interface ViewChange {
+  from: string;
+  to: string;
+  // Start over: `nodes` is every idea.
+  reset: boolean;
+  // Ideas new or changed since `from`, as they are at `to`.
+  nodes: readonly RustNode[];
+  // Ideas gone since `from`.
+  removed: readonly string[];
+  // An idea came, went or moved, or changed more than its text or note.
+  structure: boolean;
+}
+const sameShape = (a: RustNode, b: RustNode) =>
+  a.parent === b.parent &&
+  a.depth === b.depth &&
+  a.color === b.color &&
+  a.gap === b.gap &&
+  a.endGap === b.endGap &&
+  a.map === b.map &&
+  a.position?.x === b.position?.x &&
+  a.position?.y === b.position?.y &&
+  a.children.length === b.children.length &&
+  a.children.every((child, index) => child === b.children[index]);
 
 // This class owns browser lifetimes and notifications. Document behavior lives
 // in mindgrab-state; TypeScript never mutates a Loro container.
@@ -129,8 +170,115 @@ export class ProjectDocument {
   updatesSince(version: Uint8Array) {
     return this.native().updatesSince(version);
   }
+  #mirror?: Mirror;
+  #change?: ViewChange;
+  #shown?: { version: string; view: RustView };
+  // Brings the mirror to this version with what changed since it was read,
+  // so an edit costs what it touched, not the size of the map.
+  #sync(): Mirror {
+    const version = this.version();
+    if (this.#mirror?.version === version) return this.#mirror;
+    let changes: ViewChanges;
+    try {
+      changes = JSON.parse(this.native().viewChanges());
+    } catch (error) {
+      // Rust starts over after a rejected answer; so does the mirror.
+      this.#mirror = undefined;
+      throw error;
+    }
+    const from = this.#mirror?.version ?? "";
+    const previous = changes.reset ? undefined : this.#mirror;
+    const nodes = previous?.nodes ?? new Map<string, RustNode>();
+    let structure =
+      !previous || changes.roots !== null || changes.removed.length > 0;
+    for (const id of changes.removed) nodes.delete(id);
+    for (const node of changes.nodes) {
+      const old = nodes.get(node.id);
+      if (!old || !sameShape(old, node)) structure = true;
+      nodes.set(node.id, node);
+    }
+    this.#mirror = {
+      version,
+      format: changes.format,
+      schemaVersion: changes.schemaVersion,
+      name: changes.name,
+      legacy: changes.legacy,
+      roots: changes.roots ?? previous?.roots ?? [],
+      nodes,
+    };
+    this.#change = {
+      from,
+      to: version,
+      reset: !previous,
+      nodes: previous ? changes.nodes : [...nodes.values()],
+      removed: changes.removed,
+      structure,
+    };
+    return this.#mirror;
+  }
+  // How the view changed since `version`, which a reader saw: only what
+  // changed when it kept up, else everything.
+  changesSince(version: string): ViewChange {
+    const mirror = this.#sync();
+    if (version === mirror.version)
+      return {
+        from: version,
+        to: version,
+        reset: false,
+        nodes: [],
+        removed: [],
+        structure: false,
+      };
+    if (this.#change?.from === version) return this.#change;
+    return {
+      from: version,
+      to: mirror.version,
+      reset: true,
+      nodes: [...mirror.nodes.values()],
+      removed: [],
+      structure: true,
+    };
+  }
+  // The whole map as it is now, parents first and each parent's children in
+  // order, built once per version however many readers ask. Readers share
+  // it, so none may change it.
   view(): RustView {
-    return JSON.parse(this.native().view());
+    const mirror = this.#sync();
+    if (this.#shown?.version === mirror.version) return this.#shown.view;
+    const nodes: RustNode[] = [];
+    const pending = [...mirror.roots].reverse();
+    while (pending.length) {
+      const node = mirror.nodes.get(pending.pop()!);
+      if (!node) continue;
+      nodes.push(node);
+      for (let i = node.children.length - 1; i >= 0; i--)
+        pending.push(node.children[i]);
+    }
+    const view: RustView = {
+      format: mirror.format,
+      schemaVersion: mirror.schemaVersion,
+      name: mirror.name,
+      ...(mirror.legacy && { legacy: mirror.legacy }),
+      roots: [...mirror.roots],
+      nodes,
+    };
+    this.#shown = { version: mirror.version, view };
+    return view;
+  }
+  name() {
+    return this.#sync().name;
+  }
+  legacy() {
+    return this.#sync().legacy;
+  }
+  // One idea's text or note, without the whole map; undefined when the idea
+  // isn't in it.
+  field(id: string, field: "text" | "note"): string | undefined {
+    try {
+      return this.native().field(id, field === "note");
+    } catch {
+      return undefined;
+    }
   }
   on(name: "snapshot", listener: SnapshotListener): void;
   on(name: "beforeChange", listener: () => void): void;
@@ -157,10 +305,22 @@ export class ProjectDocument {
     const version = this.version();
     const result = action();
     if (this.#snapshots.size && this.version() !== version) {
-      const bytes = this.snapshot();
+      const bytes = this.#publish();
       for (const listener of this.#snapshots) listener(bytes, origin);
     }
     return result;
+  }
+  // The version listeners last heard of.
+  #published?: Uint8Array;
+  // Everything since listeners last heard, so an edit to a large map costs
+  // what the edit does, and an earlier change that failed partway still
+  // reaches them. Without such a version it is the whole document.
+  #publish() {
+    const bytes = this.#published
+      ? this.native().updatesSince(this.#published)
+      : this.snapshot();
+    this.#published = this.native().version();
+    return bytes;
   }
   dispatch(command: Command): CommandResult {
     if (this.#batching)
@@ -228,6 +388,16 @@ export function openProjectDocument(
     throw error;
   }
 }
+// Whether the document is loaded and valid, without reading the whole map.
+export function projectStatus(doc: ProjectDocument): ProjectState["status"] {
+  if (!doc.ready) return "loading";
+  try {
+    doc.name();
+    return "ready";
+  } catch {
+    return "invalid";
+  }
+}
 export function readProject(doc: ProjectDocument): ProjectState {
   if (!doc.ready) return { status: "loading" };
   try {
@@ -237,14 +407,14 @@ export function readProject(doc: ProjectDocument): ProjectState {
   }
 }
 export function projectName(doc: ProjectDocument) {
-  return doc.ready ? doc.view().name : undefined;
+  return doc.ready ? doc.name() : undefined;
 }
 // Preferences an older map keeps in its document, until they become its own
 // preferences and are forgotten.
 export function legacyPreferences(
   doc: ProjectDocument,
 ): LegacyPreferences | undefined {
-  return doc.ready ? doc.view().legacy : undefined;
+  return doc.ready ? doc.legacy() : undefined;
 }
 export function forgetLegacyPreferences(doc: ProjectDocument) {
   return doc.dispatch({ type: "forgetLegacyPreferences" }).changed;

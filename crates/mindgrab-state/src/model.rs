@@ -5,7 +5,9 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const MAX_NODES: usize = 10_000;
 pub const MAX_TEXT_UTF16: usize = 65_536;
 pub const MAX_NAME_BYTES: usize = 200;
-pub const MAX_SNAPSHOT_BYTES: usize = 10 * 1024 * 1024;
+/// The largest document the server receives or stores, kept below the most a
+/// Postgres value can hold. No map is expected to come near it.
+pub const MAX_SNAPSHOT_BYTES: usize = 1_000_000_000;
 /// The longest head a version is named by. One id takes at most 31 bytes, so
 /// only a document with over a hundred concurrent latest changes exceeds it.
 pub const MAX_HEAD_BYTES: usize = 4096;
@@ -348,4 +350,27 @@ pub enum Command {
 pub struct CommandResult {
     pub created_node: Option<String>,
     pub changed: bool,
+}
+
+/// What changed in a [`ProjectView`] since the last one a reader was sent,
+/// so a large map pays for what an edit touched rather than for the map.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ViewChanges {
+    /// The reader starts over: `nodes` is every node and nothing else is.
+    pub reset: bool,
+    pub format: String,
+    #[cfg_attr(feature = "bindings", ts(type = "number"))]
+    pub schema_version: i64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "bindings", ts(optional))]
+    pub legacy: Option<crate::LegacyPreferences>,
+    /// The top-level ideas in order; absent when no node moved, came or went.
+    pub roots: Option<Vec<String>>,
+    /// Nodes that are new or differ from what the reader has.
+    pub nodes: Vec<Node>,
+    /// Nodes the reader has that are no longer in the view.
+    pub removed: Vec<String>,
 }
