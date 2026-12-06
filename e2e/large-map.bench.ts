@@ -2,7 +2,7 @@
 // times while panning and zooming, and input-to-paint for typing and adding
 // ideas. Not part of the test suite; run it on a machine with a GPU:
 //
-//   bun --bun ./large-map.bench.ts [ideas...]          (default 5 and 9999)
+//   bun --bun ./large-map.bench.ts [ideas...]          (default 5 and 9989)
 //
 // BENCH_SOLO=1 leaves out the harness's second replica, measuring this
 // device alone. HEADLESS=1 runs without a window, and without a GPU.
@@ -94,13 +94,13 @@ async function latencies(page: Page, act: () => Promise<void>) {
     const w = window as unknown as { latencies: number[]; off?: () => void };
     w.latencies = [];
     const channel = new MessageChannel();
+    // Each message carries its own event's time, so events that share a
+    // frame are each measured from when they happened.
+    channel.port2.onmessage = ({ data }: MessageEvent<number>) =>
+      w.latencies.push(performance.now() - data);
     const measure = (event: Event) => {
       const start = event.timeStamp;
-      requestAnimationFrame(() => {
-        channel.port2.onmessage = () =>
-          w.latencies.push(performance.now() - start);
-        channel.port1.postMessage(0);
-      });
+      requestAnimationFrame(() => channel.port1.postMessage(start));
     };
     window.addEventListener("keydown", measure, true);
     window.addEventListener("pointerdown", measure, true);
@@ -125,10 +125,16 @@ const settled = (page: Page) =>
       new Promise<number>((resolve) => {
         let last = performance.now();
         let smooth = 0;
+        // When the run of smooth frames began.
+        let since = last;
         const tick = (now: number) => {
-          smooth = now - last < 34 ? smooth + 1 : 0;
+          if (now - last < 34) smooth++;
+          else {
+            smooth = 0;
+            since = now;
+          }
           last = now;
-          if (smooth >= 20) resolve(now - 20 * 16.7);
+          if (smooth >= 20) resolve(since);
           else requestAnimationFrame(tick);
         };
         requestAnimationFrame(tick);
@@ -153,7 +159,8 @@ const browser = await chromium.launch({
   args: process.env.HEADLESS ? ["--enable-unsafe-webgpu"] : [],
 });
 
-for (const count of sizes.length ? sizes : [5, 9999]) {
+// The default leaves room under the 10,000-idea limit for the ideas added.
+for (const count of sizes.length ? sizes : [5, 9989]) {
   const context = await browser.newContext({
     viewport: { width: 1400, height: 900 },
     reducedMotion: "reduce",
@@ -230,6 +237,11 @@ for (const count of sizes.length ? sizes : [5, 9999]) {
     page.getByRole("button", { name: "Fit map" }).click(),
   );
   await settled(page);
+  // Back over the map: the toolbar the button is on keeps the wheel.
+  await page.mouse.move(cx, cy);
+  const moved = await page.evaluate(
+    () => (document.querySelector(".map-layer") as HTMLElement).style.transform,
+  );
   const far = await frames(page, async () => {
     for (let i = 0; i < 60; i++) {
       await page.mouse.wheel(i < 30 ? 80 : -80, i % 2 ? 60 : -40);
@@ -237,14 +249,15 @@ for (const count of sizes.length ? sizes : [5, 9999]) {
     }
     await page.waitForTimeout(100);
   });
-  const mounted = await page.evaluate(
-    () =>
-      `${document.querySelectorAll("[data-node-id]").length} ideas mounted at ${
-        (
-          document.querySelector(".map-layer") as HTMLElement
-        ).style.transform.match(/scale\(([^)]+)\)/)?.[1]
-      }x`,
-  );
+  const mounted = await page.evaluate((moved) => {
+    const transform = (document.querySelector(".map-layer") as HTMLElement)
+      .style.transform;
+    const scale = transform.match(/scale\(([^)]+)\)/)?.[1];
+    const count = document.querySelectorAll("[data-node-id]").length;
+    return `${count} ideas mounted at ${scale}x${
+      transform === moved ? ", but the map did not move" : ""
+    }`;
+  }, moved);
   const unfit = await latencies(page, () =>
     page.getByRole("button", { name: "Zoom to 100%" }).click(),
   );

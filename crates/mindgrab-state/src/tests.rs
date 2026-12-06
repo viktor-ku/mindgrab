@@ -159,8 +159,13 @@ impl Reader {
         }
         changes
     }
+    /// Compared with a fresh replica, which reads the stored document
+    /// without the caches under test.
     fn assert_matches(&self, project: &Project) {
-        let view = project.view().unwrap();
+        let view = Project::from_snapshot(&project.snapshot().unwrap())
+            .unwrap()
+            .view()
+            .unwrap();
         assert_eq!(self.roots, view.roots);
         let expected: HashMap<_, _> = view
             .nodes

@@ -1105,15 +1105,22 @@ impl Project {
             let whole = shown.is_none_or(|node| node.depth != depth);
             pending.push((*id, depth, whole));
         }
+        // Depths are exact, so each node is read once and each branch walked
+        // once, however many changed nodes lead to it.
+        let mut read = HashSet::new();
+        let mut walked = HashSet::new();
         while let Some((id, depth, whole)) = pending.pop() {
-            let node = self.shown_node(&tree, id, depth)?;
-            if whole {
+            if whole && walked.insert(id) {
                 for child in tree.children(id).unwrap_or_default() {
                     if !self.is_blank(child)? {
                         pending.push((child, depth + 1, true));
                     }
                 }
             }
+            if !read.insert(id) {
+                continue;
+            }
+            let node = self.shown_node(&tree, id, depth)?;
             if staged.get(&node.id).is_some_and(|(other, _)| *other != id)
                 || sent.ids.get(&node.id).is_some_and(|other| *other != id)
             {

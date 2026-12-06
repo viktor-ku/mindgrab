@@ -2639,17 +2639,7 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
       untrack(() => {
         // Not yet on the page: the first layout uses stand-in sizes.
         if (!measureHost) return;
-        for (const id of ids)
-          if (!unmeasured.has(id)) {
-            const shape = ideaShape(
-              id,
-              drawnAsRoot(id),
-              collapsedIds().has(id)
-                ? (details().get(id)?.descendants ?? 0)
-                : undefined,
-            );
-            unmeasured.set(id, { key: ideaKey(shape), shape });
-          }
+        for (const id of ids) if (!unmeasured.has(id)) toMeasure(id);
         measureUnmeasured(true);
       }),
   };
@@ -3974,7 +3964,34 @@ export function App(props: { onDocument?: (doc: ProjectDocument) => void }) {
     if (quiet) write();
     else changeSizes(write);
   }
-  onMount(() => measureUnmeasured());
+  // Queues an idea to be measured as it is now.
+  function toMeasure(id: string) {
+    const shape = ideaShape(
+      id,
+      drawnAsRoot(id),
+      collapsedIds().has(id)
+        ? (details().get(id)?.descendants ?? 0)
+        : undefined,
+    );
+    unmeasured.set(id, { key: ideaKey(shape), shape });
+  }
+  // Ideas measured off screen before a font loaded were measured in a
+  // stand-in font, and their size depends on nothing that changed, so each
+  // font load measures again every idea not on the canvas.
+  const fontsLoaded = () =>
+    untrack(() => {
+      if (!measureHost) return;
+      for (const id of ideaKeys.keys())
+        if (!mountedIdeas.has(id)) toMeasure(id);
+      measureUnmeasured();
+    });
+  onMount(() => {
+    measureUnmeasured();
+    const fonts = document.fonts;
+    if (!fonts) return;
+    fonts.addEventListener("loadingdone", fontsLoaded);
+    onCleanup(() => fonts.removeEventListener("loadingdone", fontsLoaded));
+  });
   // `root` and `collapsed` come from the whole map's details, which change
   // with every idea added; they are read through their own memos so the rest
   // isn't worked out again for every idea.
