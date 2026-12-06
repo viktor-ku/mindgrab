@@ -62,9 +62,16 @@ export interface LayoutAnchor {
   centerY: number;
 }
 
+// Where layout reads each idea's size; ideas it has none for take a default.
+export type NodeSizes = Pick<ReadonlyMap<string, NodeSize>, "get"> & {
+  // Told, before any is placed, of the ideas it has no size for, so it can
+  // find them all at once.
+  missing?(ids: string[]): void;
+};
+
 export function layoutMindMap(
   roots: MindMapNode[],
-  sizes: ReadonlyMap<string, NodeSize> = new Map(),
+  sizes: NodeSizes = new Map(),
   anchor?: LayoutAnchor,
 ) {
   const nodes: PositionedNode[] = [];
@@ -75,6 +82,17 @@ export function layoutMindMap(
   const automatic = new Map<string, PositionedNode>();
   // For each node, the nearest such node on its path from the root.
   const anchorIds = new Map<string, string>();
+
+  if (sizes.missing) {
+    const missing: string[] = [];
+    const pending = [...roots];
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (!sizes.get(node.id)) missing.push(node.id);
+      if (node.next) pending.push(...node.next);
+    }
+    if (missing.length) sizes.missing(missing);
+  }
 
   function sizeOf(node: MindMapNode): NodeSize {
     return (

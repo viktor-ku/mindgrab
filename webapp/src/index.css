@@ -1998,6 +1998,17 @@ kbd {
 .map-layer[data-dropping] .map-node-dragging {
   opacity: 0.35;
 }
+.map-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  contain: strict;
+  pointer-events: none;
+}
 .map-links {
   stroke: var(--link);
   stroke-width: 1.75;

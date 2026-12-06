@@ -42,7 +42,18 @@ const flatten = (nodes: MindMapNode[]): MindMapNode[] =>
   nodes.flatMap((node) => [node, ...flatten(node.next ?? [])]);
 const nodes = (doc: ProjectDocument) => flatten(projectMindMap(doc.view()));
 
-const router = appRouter(() => createComponent(App, { onDocument: link }));
+// `?solo` leaves the other device out, so a benchmark measures this one.
+const solo = new URLSearchParams(location.search).has("solo");
+const router = appRouter(() =>
+  createComponent(App, {
+    onDocument: solo
+      ? (doc: ProjectDocument) => {
+          local = doc;
+          remote = doc;
+        }
+      : link,
+  }),
+);
 
 const harness = {
   projectId: () => local.id,

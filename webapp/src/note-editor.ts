@@ -228,8 +228,7 @@ export function openLinkOnModClick(event: MouseEvent) {
   return true;
 }
 
-const noteOf = (doc: ProjectDocument, id: string) =>
-  doc.view().nodes.find((node) => node.id === id)?.note;
+const noteOf = (doc: ProjectDocument, id: string) => doc.field(id, "note");
 
 // The end of the changed region in `next`, in UTF-16 units, so Rust diffs
 // the draft into the smallest edit and keeps concurrent edits around it.
@@ -259,7 +258,8 @@ export function bindNoteEditor(
   doc: ProjectDocument,
   id: string,
 ) {
-  let base = doc.snapshot();
+  // The version the note was last read at, which a draft applies against.
+  let base = doc.native().version();
   // The note as the editor shows it; unknown after a rejected draft.
   let synced: string | undefined = noteOf(doc, id) ?? "";
   let applying = false;
@@ -313,7 +313,7 @@ export function bindNoteEditor(
   function render() {
     const next = noteOf(doc, id);
     if (next === undefined) return;
-    base = doc.snapshot();
+    base = doc.native().version();
     if (next === synced) return;
     synced = next;
     show(next);

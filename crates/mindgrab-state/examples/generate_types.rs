@@ -2,6 +2,7 @@ use mindgrab_state::{
     AnalyticsConsent, COLOR_FAMILIES, COLOR_SHADES, ColorPreferences, Command, CommandResult,
     DEFAULT_QUICK_COLORS, LegacyPreferences, LinkStyle, NAMED_COLORS, Node, Position, Preference,
     PreferenceName, PreferenceRow, PreferenceScope, PreferenceTarget, ProjectView, Theme,
+    ViewChanges,
 };
 use ts_rs::{Config, TS};
 
@@ -53,6 +54,7 @@ fn main() {
         PreferenceRow::decl(&config),
         Node::decl(&config),
         ProjectView::decl(&config),
+        ViewChanges::decl(&config),
         Command::decl(&config),
         CommandResult::decl(&config),
     ] {

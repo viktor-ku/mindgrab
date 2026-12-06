@@ -31,6 +31,18 @@ impl WasmProject {
         serde_json::to_string(&self.0.view().map_err(js_error)?).map_err(js_error)
     }
 
+    /// One node's text, or its note when `note` is set.
+    pub fn field(&self, id: &str, note: bool) -> std::result::Result<String, JsValue> {
+        self.0.field(id, note).map_err(js_error)
+    }
+
+    /// What changed in the view since this was last asked; see
+    /// `Project::view_changes`.
+    #[wasm_bindgen(js_name = viewChanges)]
+    pub fn view_changes(&self) -> std::result::Result<String, JsValue> {
+        serde_json::to_string(&self.0.view_changes().map_err(js_error)?).map_err(js_error)
+    }
+
     pub fn snapshot(&self) -> std::result::Result<Vec<u8>, JsValue> {
         self.0.snapshot().map_err(js_error)
     }

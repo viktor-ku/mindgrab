@@ -134,3 +134,238 @@ fn malformed_bytes_and_causal_gaps_are_rejected_atomically() {
             .unrelated(&apart.snapshot().unwrap())
     );
 }
+
+/// A reader that keeps its own copy of the view from `view_changes` alone.
+#[derive(Default)]
+struct Reader {
+    nodes: HashMap<String, Node>,
+    roots: Vec<String>,
+}
+
+impl Reader {
+    fn follow(&mut self, project: &Project) -> ViewChanges {
+        let changes = project.view_changes().unwrap();
+        if changes.reset {
+            self.nodes.clear();
+        }
+        for id in &changes.removed {
+            self.nodes.remove(id);
+        }
+        for node in &changes.nodes {
+            self.nodes.insert(node.id.clone(), node.clone());
+        }
+        if let Some(roots) = &changes.roots {
+            self.roots = roots.clone();
+        }
+        changes
+    }
+    fn assert_matches(&self, project: &Project) {
+        let view = project.view().unwrap();
+        assert_eq!(self.roots, view.roots);
+        let expected: HashMap<_, _> = view
+            .nodes
+            .into_iter()
+            .map(|node| (node.id.clone(), node))
+            .collect();
+        assert_eq!(self.nodes, expected);
+    }
+}
+
+#[test]
+fn view_changes_keep_a_reader_in_step() {
+    let mut seed = Project::new("Changes").unwrap();
+    let root = create(&mut seed, None, "root");
+    let bytes = seed.snapshot().unwrap();
+    let mut project = Project::from_snapshot(&bytes).unwrap();
+    let mut other = Project::from_snapshot(&bytes).unwrap();
+    let mut reader = Reader::default();
+    assert!(reader.follow(&project).reset);
+    reader.assert_matches(&project);
+
+    let mut seed = 12345u64;
+    let mut random = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound as u64) as usize
+    };
+    for step in 0..600 {
+        let ids: Vec<String> = project
+            .view()
+            .unwrap()
+            .nodes
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        let id = ids[random(ids.len())].clone();
+        let pick = random(13);
+        let result = match pick {
+            0 | 1 => project
+                .apply(Command::CreateNode {
+                    parent: Some(id.clone()),
+                    index: None,
+                    text: format!("idea {step}"),
+                    color: Color::BLUE,
+                    fill: None,
+                })
+                .map(|_| ()),
+            2 | 3 => project
+                .apply(Command::EditText {
+                    id: id.clone(),
+                    index: 0,
+                    delete_count: 0,
+                    insert: "x".into(),
+                })
+                .map(|_| ()),
+            4 => project
+                .apply(Command::SetNote {
+                    id: id.clone(),
+                    note: format!("note {step}"),
+                })
+                .map(|_| ()),
+            5 => project
+                .apply(Command::SetColor {
+                    id: id.clone(),
+                    color: if step % 2 == 0 {
+                        Color::BLUE
+                    } else {
+                        Color::SLATE
+                    },
+                })
+                .map(|_| ()),
+            6 => project
+                .apply(Command::SetPosition {
+                    id: id.clone(),
+                    position: Some(Position {
+                        x: step as f64,
+                        y: 1.0,
+                    }),
+                })
+                .map(|_| ()),
+            7 if id != root => project
+                .apply(Command::DeleteNode {
+                    id: id.clone(),
+                    gap: Some(10.0),
+                })
+                .map(|_| ()),
+            8 => {
+                let target = ids[random(ids.len())].clone();
+                project
+                    .apply(Command::MoveNode {
+                        id: id.clone(),
+                        parent: Some(target),
+                        index: 0,
+                    })
+                    .map(|_| ())
+            }
+            9 => project.apply(Command::Undo).map(|_| ()),
+            10 => project.apply(Command::Redo).map(|_| ()),
+            11 => {
+                let base = project.version();
+                let current = project.field(&id, false).unwrap();
+                project
+                    .edit_draft(&id, &base, &format!("{current}!"), current.len() + 1)
+                    .map(|_| ())
+            }
+            _ => {
+                // Another replica edits concurrently, then each takes the other's work.
+                let other_ids: Vec<String> = other
+                    .view()
+                    .unwrap()
+                    .nodes
+                    .into_iter()
+                    .map(|n| n.id)
+                    .collect();
+                let target = other_ids[random(other_ids.len())].clone();
+                other
+                    .apply(Command::CreateNode {
+                        parent: Some(target.clone()),
+                        index: Some(0),
+                        text: "elsewhere".into(),
+                        color: Color::BLUE,
+                        fill: None,
+                    })
+                    .unwrap();
+                other
+                    .apply(Command::EditText {
+                        id: target,
+                        index: 0,
+                        delete_count: 0,
+                        insert: "o".into(),
+                    })
+                    .unwrap();
+                project
+                    .merge(&other.snapshot().unwrap())
+                    .and_then(|()| other.merge(&project.snapshot().unwrap()))
+            }
+        };
+        // Rejected commands (moving into a descendant) change nothing.
+        let _ = result;
+        // The index kept through the step finds what a fresh one would.
+        let kept = project
+            .index
+            .borrow()
+            .as_ref()
+            .map(|index| index.ids.clone());
+        project.index.replace(None);
+        let _ = project.node("");
+        if let Some(kept) = kept {
+            assert_eq!(
+                kept,
+                project.index.borrow().as_ref().unwrap().ids,
+                "step {step}"
+            );
+        }
+        reader.follow(&project);
+        reader.assert_matches(&project);
+        // Asking again with nothing new reports nothing.
+        let quiet = reader.follow(&project);
+        assert!(!quiet.reset && quiet.nodes.is_empty() && quiet.removed.is_empty());
+    }
+    assert!(
+        reader.nodes.len() > 5,
+        "the map grew: {}",
+        reader.nodes.len()
+    );
+}
+
+#[test]
+fn a_text_edit_reports_only_that_node() {
+    let mut project = Project::new("One").unwrap();
+    let root = create(&mut project, None, "root");
+    for i in 0..50 {
+        create(&mut project, Some(&root), &format!("child {i}"));
+    }
+    project.view_changes().unwrap();
+    project
+        .apply(Command::EditText {
+            id: root.clone(),
+            index: 4,
+            delete_count: 0,
+            insert: "!".into(),
+        })
+        .unwrap();
+    let changes = project.view_changes().unwrap();
+    assert!(!changes.reset);
+    assert_eq!(changes.roots, None);
+    assert_eq!(changes.nodes.len(), 1);
+    assert_eq!(changes.nodes[0].text, "root!");
+}
+
+#[test]
+fn a_stray_root_is_refused_after_the_view_was_read() {
+    let mut project = Project::new("Roots").unwrap();
+    create(&mut project, None, "root");
+    project.view().unwrap();
+    project.view_changes().unwrap();
+    let other = LoroDoc::new();
+    other.import(&project.snapshot().unwrap()).unwrap();
+    other.get_map("stray").insert("x", 1).unwrap();
+    other.commit();
+    let update = other
+        .export(ExportMode::updates(&project.doc.oplog_vv()))
+        .unwrap();
+    assert!(project.merge(&update).is_err());
+    assert!(project.view().is_ok());
+    assert!(project.view_changes().is_ok());
+}

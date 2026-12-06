@@ -750,8 +750,15 @@ class ProjectSession {
     const post = (message: RelayMessage) => channel.postMessage(message);
     channel.onmessage = ({ data }: MessageEvent<RelayMessage>) => {
       try {
-        if (data.type === "snapshot") this.doc.merge(data.snapshot, channel);
-        else if (data.type === "sync") {
+        if (data.type === "snapshot") {
+          try {
+            this.doc.merge(data.snapshot, channel);
+          } catch {
+            // Tabs relay each change as an update, and one that builds on
+            // changes this tab missed can't merge. A complete copy can.
+            post({ type: "sync", reply: true });
+          }
+        } else if (data.type === "sync") {
           post({
             type: "snapshot",
             snapshot: this.doc.snapshot(),

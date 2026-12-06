@@ -1,11 +1,11 @@
-import { batch, createSignal, onCleanup } from "solid-js";
+import { batch, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor, Setter } from "solid-js";
 import type { MindMapNode } from "./mind-map";
 import type { LegacyPreferences } from "./generated/mindgrab-state/model";
 import {
   legacyPreferences,
   projectMindMap,
-  readProject,
+  projectStatus,
 } from "./project-document";
 import type { ProjectDocument, ProjectState } from "./project-document";
 export interface ProjectView {
@@ -47,6 +47,12 @@ export function createReplaceableProjectView(first?: ProjectDocument) {
   const [maps, setMaps] = createSignal<string[]>([], {
     equals: (a, b) => a.join() === b.join(),
   });
+  // The document version the view shows, so each refresh reads only what
+  // changed since.
+  let seen = "";
+  // The structure of the forest last set, as of a full read: a shared map
+  // shows each revision as a new document, read in full, and keeps its
+  // forest while the structure is the same.
   let structure = "";
   function textSignal(id: string) {
     const signal = texts.get(id) ?? createSignal("");
@@ -70,44 +76,66 @@ export function createReplaceableProjectView(first?: ProjectDocument) {
         setForest([]);
         setMaps([]);
       });
+      seen = "";
       structure = "";
       return;
     }
     const current = doc;
-    const state = readProject(current);
+    const status = projectStatus(current);
     batch(() => {
-      setStatus(state.status);
+      setStatus(status);
       setLegacy(legacyPreferences(current));
-      if (state.status !== "ready") {
-        // The empty forest has no structure, so the next map shows in full.
+      if (status !== "ready") {
+        // The next map shows in full.
+        seen = "";
         structure = "";
         setForest([]);
         setMaps([]);
         return;
       }
-      setName(state.view.name);
-      const linked = new Set<string>();
-      for (const node of state.view.nodes) {
+      setName(current.name());
+      // Typing changes one idea's text: only its signal is set, and the map
+      // around it is left alone.
+      const change = current.changesSince(seen);
+      seen = change.to;
+      let linksChanged = change.reset || change.removed.length > 0;
+      for (const node of change.nodes) {
         textSignal(node.id)[1](node.text);
         noteSignal(node.id)[1](node.note);
-        if (node.map || links.has(node.id)) linkSignal(node.id)[1](node.map);
-        if (node.map) linked.add(node.map);
+        if (node.map || links.has(node.id)) {
+          // Untracked: a view shown inside a computation mustn't rerun it.
+          if (untrack(linkSignal(node.id)[0]) !== node.map) linksChanged = true;
+          linkSignal(node.id)[1](node.map);
+        }
       }
-      setMaps([...linked].sort());
-      const next = JSON.stringify([
-        state.view.roots,
-        state.view.nodes.map(({ text, ...node }) => node),
-      ]);
-      if (next !== structure) {
+      if (!change.structure && !linksChanged) return;
+      const view = current.view();
+      if (linksChanged)
+        setMaps(
+          [
+            ...new Set(
+              view.nodes.flatMap((node) => (node.map ? [node.map] : [])),
+            ),
+          ].sort(),
+        );
+      // Only an idea's text or note changed: the forest stands.
+      if (!change.structure) return;
+      if (change.reset) {
+        const next = JSON.stringify([
+          view.roots,
+          view.nodes.map(({ text, note, ...node }) => node),
+        ]);
+        if (next === structure) return;
         structure = next;
-        setForest(projectMindMap(state.view));
-      }
+      } else structure = "";
+      setForest(projectMindMap(view));
     });
   }
   function show(next?: ProjectDocument) {
     if (next === doc) return;
     doc?.off("snapshot", refresh);
     doc = next;
+    seen = "";
     doc?.on("snapshot", refresh);
     refresh();
   }
