@@ -54,23 +54,25 @@ test("an edit that takes the document past its size limit is refused before anyo
     setNodeNote(doc, id, scattered(note, seed++));
     size = doc.snapshot().length;
   }
-  const accepted = doc.view();
   const before = heard.length;
-  // Each of these is a small update, but together they pass the limit.
+  // Each of these is a small update, but together they pass the limit. The
+  // expectation follows every edit that succeeds, including an idea whose
+  // note is then refused.
+  let accepted = doc.view();
   expect(() => {
     for (let i = 0; i < 40; i++) {
       const id = createChild(doc, root, { text: `last ${i}` });
+      accepted = doc.view();
       setNodeNote(doc, id, scattered(note, seed++));
+      accepted = doc.view();
     }
   }).toThrow();
   const refused = heard.length;
   expect(refused).toBeGreaterThan(before);
-  // What was heard replays to a document within the limit, holding
-  // everything accepted.
+  // What was heard replays to exactly the accepted document, within the limit.
   const replica = openProjectDocument("p", heard);
   expect(replica.snapshot().length).toBeLessThanOrEqual(LIMITS.snapshotBytes);
-  const texts = replica.view().nodes.map((node) => node.text);
-  for (const node of accepted.nodes) expect(texts).toContain(node.text);
+  expect(replica.view()).toEqual(accepted);
   // Nothing more is heard while the document stays past the limit.
   expect(() => renameProject(doc, "Renamed")).toThrow();
   expect(heard.length).toBe(refused);
