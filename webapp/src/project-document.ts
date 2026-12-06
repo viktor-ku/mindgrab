@@ -41,6 +41,8 @@ export const LIMITS = {
   nameBytes: 200,
   // MAX_GAP in Rust: the most space one gap keeps.
   gap: 1e9,
+  // MAX_SNAPSHOT_BYTES in Rust: the largest whole document.
+  snapshotBytes: 10 * 1024 * 1024,
 } as const;
 export const ORIGIN = {
   create: Symbol("create"),
@@ -302,18 +304,37 @@ export class ProjectDocument {
   change<T>(action: () => T, origin: unknown = ORIGIN.local): T {
     if (this.#destroyed) throw new Error("This document is closed.");
     for (const listener of this.#before) listener();
-    const before = this.#state?.version();
     const version = this.version();
     const result = action();
     if (this.#snapshots.size && this.version() !== version) {
-      // Only what changed, so an edit to a large map costs what the edit
-      // does. A document that had nothing before sends all of itself.
-      const bytes = before?.length
-        ? this.native().updatesSince(before)
-        : this.snapshot();
+      const bytes = this.#publish();
       for (const listener of this.#snapshots) listener(bytes, origin);
     }
     return result;
+  }
+  // What listeners last heard: the version it brought them to, and about how
+  // large the whole document was then, at most.
+  #published?: { version: Uint8Array; size: number };
+  // Everything since listeners last heard, so an edit to a large map costs
+  // what the edit does, and an earlier change that failed partway still
+  // reaches them. Without such a version it is the whole document.
+  #publish() {
+    const published = this.#published;
+    let bytes: Uint8Array;
+    let size: number;
+    if (published) {
+      bytes = this.native().updatesSince(published.version);
+      // A whole document grows by less than four times an update to it.
+      // One that may have outgrown the limit, which a replica replaying
+      // the update would refuse, is exported in full to be sure.
+      size = published.size + 4 * bytes.length;
+      if (size > LIMITS.snapshotBytes) size = this.snapshot().length;
+    } else {
+      bytes = this.snapshot();
+      size = bytes.length;
+    }
+    this.#published = { version: this.native().version(), size };
+    return bytes;
   }
   dispatch(command: Command): CommandResult {
     if (this.#batching)

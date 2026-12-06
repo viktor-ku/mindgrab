@@ -454,7 +454,8 @@ export type Durability =
 
 type RelayMessage =
   | { type: "sync"; reply?: boolean }
-  | { type: "snapshot"; snapshot: Uint8Array };
+  // `full`: the whole document, which builds on nothing else.
+  | { type: "snapshot"; snapshot: Uint8Array; full?: boolean };
 
 interface PersistenceConnection {
   db: IDBDatabase;
@@ -650,17 +651,55 @@ class ProjectSession {
       this.#requestFull().catch(() => {});
       return;
     }
-    try {
-      const tx = persistence.db.transaction([SNAPSHOTS], "readwrite");
-      tx.objectStore(SNAPSHOTS).add(update);
-      this.#track(committed(tx));
-    } catch (error) {
-      this.#disconnected = true;
-      this.#track(Promise.reject(storageError(error, "closed")));
-      return;
-    }
+    this.#unwritten.push(update);
+    if (!this.#appending) this.#append(persistence);
     if (++persistence.snapshotCount >= PREFERRED_TRIM_SIZE)
       this.#scheduleTrim();
+  }
+
+  // Each update builds on the ones before it, so they are stored one
+  // transaction after another, those that come meanwhile together. When one
+  // fails, the rest are left unwritten and a full-state write stands in for
+  // all of them: a stored update never misses one it builds on.
+  #unwritten: Uint8Array[] = [];
+  #appending = false;
+  #append(persistence: PersistenceConnection) {
+    const updates = this.#unwritten.splice(0);
+    let write: Promise<void>;
+    try {
+      const tx = (persistence.db as IDBDatabase).transaction(
+        [SNAPSHOTS],
+        "readwrite",
+      );
+      const store = tx.objectStore(SNAPSHOTS);
+      for (const update of updates) store.add(update);
+      write = committed(tx);
+    } catch (error) {
+      this.#disconnected = true;
+      write = Promise.reject(storageError(error, "closed"));
+    }
+    this.#appending = true;
+    this.#track(write);
+    write.then(
+      () => {
+        this.#appending = false;
+        if (!this.#unwritten.length) return;
+        if (
+          this.#failure ||
+          this.#disconnected ||
+          this.#persistence !== persistence ||
+          !persistence.db
+        ) {
+          this.#unwritten = [];
+          this.#requestFull().catch(() => {});
+        } else this.#append(persistence);
+      },
+      () => {
+        this.#appending = false;
+        this.#unwritten = [];
+        this.#requestFull().catch(() => {});
+      },
+    );
   }
 
   #track(write: Promise<void>, full = false) {
@@ -755,13 +794,15 @@ class ProjectSession {
             this.doc.merge(data.snapshot, channel);
           } catch {
             // Tabs relay each change as an update, and one that builds on
-            // changes this tab missed can't merge. A complete copy can.
-            post({ type: "sync", reply: true });
+            // changes this tab missed can't merge. A complete copy can; one
+            // that doesn't merge either won't by asking again.
+            if (!data.full) post({ type: "sync", reply: true });
           }
         } else if (data.type === "sync") {
           post({
             type: "snapshot",
             snapshot: this.doc.snapshot(),
+            full: true,
           });
           if (!data.reply)
             post({

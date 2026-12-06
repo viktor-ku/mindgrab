@@ -1240,6 +1240,15 @@ impl Project {
                 continue;
             }
             let data = self.data_of(*id)?;
+            // A node whose stable id changed moves in the view: the whole
+            // view is compared.
+            if sent
+                .stables
+                .get(id)
+                .is_some_and(|shown| *shown != data.stable)
+            {
+                return Ok(None);
+            }
             match sent.ids.get(&data.stable) {
                 Some(shown) if shown == id => found.push(data),
                 // The same id twice: the view shows the other.
@@ -1639,6 +1648,9 @@ impl Project {
                 .copied()
                 .ok_or_else(|| StateError::MissingNode(value.into()));
         }
+        // Cached data a change made stale goes first, so the index is built
+        // from the ids nodes have now.
+        self.absorb();
         let tree = self.tree();
         let mut pending = tree.roots();
         pending.reverse();

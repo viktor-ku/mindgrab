@@ -369,3 +369,33 @@ fn a_stray_root_is_refused_after_the_view_was_read() {
     assert!(project.view().is_ok());
     assert!(project.view_changes().is_ok());
 }
+
+#[test]
+fn a_node_whose_id_another_replica_changed_is_found_by_its_new_id() {
+    let mut project = Project::new("Ids").unwrap();
+    let first = create(&mut project, None, "first");
+    let second = create(&mut project, None, "second");
+    let mut reader = Reader {
+        nodes: HashMap::new(),
+        roots: Vec::new(),
+    };
+    reader.follow(&project);
+    // Another replica gives the first node the second one's id.
+    let other = LoroDoc::new();
+    other.import(&project.snapshot().unwrap()).unwrap();
+    let tree = other.get_tree("nodes");
+    let node = project.node(&first).unwrap();
+    tree.get_meta(node)
+        .unwrap()
+        .insert("id", second.as_str())
+        .unwrap();
+    other.commit();
+    let update = other
+        .export(ExportMode::updates(&project.doc.oplog_vv()))
+        .unwrap();
+    project.merge(&update).unwrap();
+    // Its old id is gone, though the node was read under it before.
+    assert!(project.field(&first, false).is_err());
+    reader.follow(&project);
+    reader.assert_matches(&project);
+}
