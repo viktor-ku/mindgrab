@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import {
   createChild,
   createProjectDocument,
+  LIMITS,
   openProjectDocument,
   renameProject,
+  setNodeNote,
 } from "../src/project-document";
 
 // What a listener hears, replayed in order, is the document: each change
@@ -28,3 +30,50 @@ test("listeners hear what a batch that failed partway changed", () => {
   replica.destroy();
   doc.destroy();
 });
+
+// Text that hardly compresses, so the document grows by about what it adds.
+function scattered(length: number, seed: number) {
+  let state = seed;
+  return Array.from({ length }, () => {
+    state = (state * 16807) % 2147483647;
+    return String.fromCharCode(0x4e00 + (state % 20_000));
+  }).join("");
+}
+
+test("an edit that takes the document past its size limit is refused before anyone hears of it", () => {
+  const doc = createProjectDocument("p", "Map", { text: "root" });
+  const heard: Uint8Array[] = [];
+  doc.on("snapshot", (bytes) => heard.push(bytes));
+  const root = doc.view().roots[0];
+  // Notes of hardly compressible text, until the next one would not fit.
+  const note = LIMITS.note;
+  let seed = 1;
+  let size = doc.snapshot().length;
+  while (size < LIMITS.snapshotBytes - note * 12) {
+    const id = createChild(doc, root, { text: `idea ${seed}` });
+    setNodeNote(doc, id, scattered(note, seed++));
+    size = doc.snapshot().length;
+  }
+  const accepted = doc.view();
+  const before = heard.length;
+  // Each of these is a small update, but together they pass the limit.
+  expect(() => {
+    for (let i = 0; i < 40; i++) {
+      const id = createChild(doc, root, { text: `last ${i}` });
+      setNodeNote(doc, id, scattered(note, seed++));
+    }
+  }).toThrow();
+  const refused = heard.length;
+  expect(refused).toBeGreaterThan(before);
+  // What was heard replays to a document within the limit, holding
+  // everything accepted.
+  const replica = openProjectDocument("p", heard);
+  expect(replica.snapshot().length).toBeLessThanOrEqual(LIMITS.snapshotBytes);
+  const texts = replica.view().nodes.map((node) => node.text);
+  for (const node of accepted.nodes) expect(texts).toContain(node.text);
+  // Nothing more is heard while the document stays past the limit.
+  expect(() => renameProject(doc, "Renamed")).toThrow();
+  expect(heard.length).toBe(refused);
+  replica.destroy();
+  doc.destroy();
+}, 60_000);

@@ -324,10 +324,13 @@ export class ProjectDocument {
     let size: number;
     if (published) {
       bytes = this.native().updatesSince(published.version);
-      // A whole document grows by less than four times an update to it.
-      // One that may have outgrown the limit, which a replica replaying
-      // the update would refuse, is exported in full to be sure.
-      size = published.size + 4 * bytes.length;
+      // A whole document holds what an update adds twice, as history and
+      // as state, so it grows by about twice the update; four times and
+      // 1 KiB bounds it (see a_snapshot_grows_by_at_most_four_times_an_update
+      // in mindgrab-state). One that may have outgrown the limit, which a
+      // replica replaying the update would refuse, is exported in full, and
+      // the export refuses it before anyone hears of it.
+      size = published.size + 4 * bytes.length + 1024;
       if (size > LIMITS.snapshotBytes) size = this.snapshot().length;
     } else {
       bytes = this.snapshot();

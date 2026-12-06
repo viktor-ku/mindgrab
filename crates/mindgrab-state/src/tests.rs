@@ -404,3 +404,128 @@ fn a_node_whose_id_another_replica_changed_is_found_by_its_new_id() {
     reader.follow(&project);
     reader.assert_matches(&project);
 }
+
+/// The webapp publishes each change as an update and checks the whole
+/// document against `MAX_SNAPSHOT_BYTES` only once its estimate, the last
+/// exact size plus four times each update and 1 KiB since, could pass it.
+/// A snapshot holds what an update adds twice, as history and as state, so
+/// it grows by about twice the update; here every kind of edit, on
+/// compressible and incompressible text alike, stays within the estimate.
+#[test]
+fn a_snapshot_grows_by_at_most_four_times_an_update() {
+    let mut project = Project::new("Growth").unwrap();
+    let root = create(&mut project, None, "root");
+    let mut seed = 99u64;
+    let mut random = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % bound as u64) as usize
+    };
+    let mut size = project.snapshot().unwrap().len();
+    for step in 0..1500 {
+        let ids: Vec<String> = project
+            .view()
+            .unwrap()
+            .nodes
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        let id = ids[random(ids.len())].clone();
+        let length = |id: &str, note: bool, project: &Project| {
+            project.field(id, note).unwrap().chars().count()
+        };
+        // Long runs of one letter compress to almost nothing; scattered
+        // CJK characters hardly compress at all.
+        let count = [1, 1, 1, 5, 200, 3000][random(6)];
+        let insert: String = if random(2) == 0 {
+            "a".repeat(count)
+        } else {
+            (0..count)
+                .map(|_| char::from_u32(0x4e00 + random(20_000) as u32).unwrap())
+                .collect()
+        };
+        let before = project.version();
+        let result = match random(11) {
+            0 | 1 => project
+                .apply(Command::CreateNode {
+                    parent: Some(id.clone()),
+                    index: None,
+                    text: insert,
+                    color: Color::BLUE,
+                    fill: None,
+                })
+                .map(|_| ()),
+            2 | 3 => {
+                let index = random(length(&id, false, &project) + 1);
+                project
+                    .apply(Command::EditText {
+                        id: id.clone(),
+                        index,
+                        delete_count: 0,
+                        insert,
+                    })
+                    .map(|_| ())
+            }
+            4 => {
+                let index = random(length(&id, true, &project) + 1);
+                project
+                    .apply(Command::EditNote {
+                        id: id.clone(),
+                        index,
+                        delete_count: 0,
+                        insert,
+                    })
+                    .map(|_| ())
+            }
+            5 => project
+                .apply(Command::SetColor {
+                    id: id.clone(),
+                    color: if step % 2 == 0 {
+                        Color::BLUE
+                    } else {
+                        Color::SLATE
+                    },
+                })
+                .map(|_| ()),
+            6 => project
+                .apply(Command::SetPosition {
+                    id: id.clone(),
+                    position: Some(Position {
+                        x: step as f64,
+                        y: 2.0,
+                    }),
+                })
+                .map(|_| ()),
+            7 if id != root => project
+                .apply(Command::DeleteNode {
+                    id: id.clone(),
+                    gap: Some(4.0),
+                })
+                .map(|_| ()),
+            8 => {
+                let target = ids[random(ids.len())].clone();
+                project
+                    .apply(Command::MoveNode {
+                        id: id.clone(),
+                        parent: Some(target),
+                        index: 0,
+                    })
+                    .map(|_| ())
+            }
+            9 => project.apply(Command::Undo).map(|_| ()),
+            _ => project.apply(Command::Redo).map(|_| ()),
+        };
+        let _ = result;
+        let update = project.updates_since(&before).unwrap().len();
+        let next = project.snapshot().unwrap().len();
+        if next > size {
+            assert!(
+                next - size <= 4 * update + 1024,
+                "step {step}: grew {} for an update of {update}",
+                next - size
+            );
+        }
+        size = next;
+    }
+}
