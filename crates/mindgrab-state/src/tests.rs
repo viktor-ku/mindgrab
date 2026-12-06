@@ -529,3 +529,47 @@ fn a_snapshot_grows_by_at_most_four_times_an_update() {
         size = next;
     }
 }
+
+/// That estimate is checked by the test above, not proven, so a journal row
+/// could in principle take the whole document past `MAX_SNAPSHOT_BYTES`.
+/// Rows of a map's own journal are restored without measuring the whole
+/// again, so such a map still reopens, while the same bytes from anywhere
+/// else are refused.
+#[test]
+fn a_journal_past_the_limit_reopens_where_a_merge_is_refused() {
+    let mut project = Project::new("Journal").unwrap();
+    let root = create(&mut project, None, "root");
+    let first = project.snapshot().unwrap();
+    let start = project.version();
+    let mut seed = 7u32;
+    let mut size = first.len();
+    let mut ideas = 0;
+    while size <= MAX_SNAPSHOT_BYTES {
+        let id = create(&mut project, Some(&root), "idea");
+        let note: String = (0..MAX_TEXT_UTF16)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                char::from_u32(0x4e00 + (seed >> 8) % 20_000).unwrap()
+            })
+            .collect();
+        project
+            .apply(Command::EditNote {
+                id,
+                index: 0,
+                delete_count: 0,
+                insert: note,
+            })
+            .unwrap();
+        ideas += 1;
+        size = project.doc.export(ExportMode::Snapshot).unwrap().len();
+    }
+    let row = project.updates_since(&start).unwrap();
+
+    let mut merged = Project::from_snapshot(&first).unwrap();
+    assert!(matches!(merged.merge(&row), Err(StateError::ResourceLimit)));
+    assert_eq!(merged.view().unwrap().nodes.len(), 1);
+
+    let mut restored = Project::from_snapshot(&first).unwrap();
+    restored.restore(&row).unwrap();
+    assert_eq!(restored.view().unwrap().nodes.len(), 1 + ideas);
+}

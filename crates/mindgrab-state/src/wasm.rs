@@ -51,6 +51,10 @@ impl WasmProject {
         self.0.merge(bytes).map_err(js_error)
     }
 
+    pub fn restore(&mut self, bytes: &[u8]) -> std::result::Result<(), JsValue> {
+        self.0.restore(bytes).map_err(js_error)
+    }
+
     pub fn version(&self) -> Vec<u8> {
         self.0.version()
     }

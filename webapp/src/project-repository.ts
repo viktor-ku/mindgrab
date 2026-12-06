@@ -9,6 +9,7 @@ import {
   projectName,
   readProject,
   renameProject,
+  restoreProjectDocument,
 } from "./project-document";
 import type { NewNode, DocumentView, ProjectState } from "./project-document";
 import {
@@ -258,7 +259,7 @@ async function readStoredView(
     if (!db.objectStoreNames.contains(SNAPSHOTS)) return;
     const tx = db.transaction([SNAPSHOTS], "readonly");
     const updates = await request(tx.objectStore(SNAPSHOTS).getAll());
-    const doc = openProjectDocument(id, updates);
+    const doc = restoreProjectDocument(id, updates);
     const state = readProject(doc);
     doc.destroy();
     return state.status === "ready" ? state.view : undefined;
@@ -522,7 +523,7 @@ class ProjectSession {
             for (const update of await request(
               tx.objectStore(SNAPSHOTS).getAll(),
             ))
-              this.doc.merge(update, ORIGIN.persistence);
+              this.doc.restore(update);
           }
         } finally {
           db.close();
@@ -579,7 +580,7 @@ class ProjectSession {
         request(store.getAll()),
         request(store.getAllKeys()),
       ]);
-      for (const update of updates) this.doc.merge(update, persistence);
+      for (const update of updates) this.doc.restore(update, persistence);
       persistence.nextSnapshotKey = Number(keys.at(-1) ?? 0) + 1;
       persistence.snapshotCount = keys.length;
     } catch (error) {
@@ -757,7 +758,7 @@ class ProjectSession {
     );
     read.onsuccess = () => {
       try {
-        for (const update of read.result) this.doc.merge(update, persistence);
+        for (const update of read.result) this.doc.restore(update, persistence);
       } catch {
         tx.abort();
         return;

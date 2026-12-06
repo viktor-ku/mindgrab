@@ -367,6 +367,16 @@ export class ProjectDocument {
       else this.#state = WasmState.fromSnapshot(bytes);
     }, origin);
   }
+  // Replays a row of this map's own journal. Its size was checked when it was
+  // written (see #publish), so it is not measured again: what was accepted
+  // always reopens.
+  restore(bytes: Uint8Array, origin: unknown = ORIGIN.persistence) {
+    if (!bytes.length) return;
+    this.change(() => {
+      if (this.#state) this.#state.restore(bytes);
+      else this.#state = WasmState.fromSnapshot(bytes);
+    }, origin);
+  }
   clearHistory() {
     this.native().clearHistory();
   }
@@ -398,6 +408,18 @@ export function openProjectDocument(
   const doc = new ProjectDocument(id);
   try {
     for (const bytes of snapshots) doc.merge(bytes, origin);
+    if (doc.ready) doc.clearHistory();
+    return doc;
+  } catch (error) {
+    doc.destroy();
+    throw error;
+  }
+}
+// Opens a map from the rows of its own journal.
+export function restoreProjectDocument(id: string, rows: Iterable<Uint8Array>) {
+  const doc = new ProjectDocument(id);
+  try {
+    for (const bytes of rows) doc.restore(bytes);
     if (doc.ready) doc.clearHistory();
     return doc;
   } catch (error) {

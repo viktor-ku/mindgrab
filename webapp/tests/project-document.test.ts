@@ -5,6 +5,7 @@ import {
   LIMITS,
   openProjectDocument,
   renameProject,
+  restoreProjectDocument,
   setNodeNote,
 } from "../src/project-document";
 
@@ -69,8 +70,9 @@ test("an edit that takes the document past its size limit is refused before anyo
   }).toThrow();
   const refused = heard.length;
   expect(refused).toBeGreaterThan(before);
-  // What was heard replays to exactly the accepted document, within the limit.
-  const replica = openProjectDocument("p", heard);
+  // What was heard, the rows a journal keeps, reopens to exactly the
+  // accepted document, within the limit.
+  const replica = restoreProjectDocument("p", heard);
   expect(replica.snapshot().length).toBeLessThanOrEqual(LIMITS.snapshotBytes);
   expect(replica.view()).toEqual(accepted);
   // Nothing more is heard while the document stays past the limit.
