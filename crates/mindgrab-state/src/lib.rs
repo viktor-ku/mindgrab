@@ -261,10 +261,11 @@ impl Project {
         self.shown.replace(None);
     }
 
+    /// The whole document. Its size is not limited here: a map in a browser
+    /// runs out of memory long before `MAX_SNAPSHOT_BYTES`, and the server
+    /// checks what it stores with [`check_size`].
     pub fn snapshot(&self) -> Result<Vec<u8>> {
-        let bytes = self.doc.export(ExportMode::Snapshot)?;
-        check_size(&bytes)?;
-        Ok(bytes)
+        Ok(self.doc.export(ExportMode::Snapshot)?)
     }
 
     /// A snapshot of only what the map shows now, for people it is shared with.
@@ -337,8 +338,7 @@ impl Project {
 
     /// Validate on a disposable replica first, so rejected input cannot mutate
     /// the accepted document or its local undo history. Only the bytes that
-    /// arrive are held to `MAX_SNAPSHOT_BYTES`: the server checks what it
-    /// stores, and a map in a browser runs out of memory long before then.
+    /// arrive are held to `MAX_SNAPSHOT_BYTES`, as with [`Project::snapshot`].
     pub fn merge(&mut self, bytes: &[u8]) -> Result<()> {
         check_size(bytes)?;
         // This document was validated when it was accepted, so the replica
@@ -411,11 +411,9 @@ impl Project {
     /// instead of receiving the complete history again.
     pub fn updates_since(&self, version: &[u8]) -> Result<Vec<u8>> {
         let known: std::collections::BTreeMap<u64, i32> = serde_json::from_slice(version)?;
-        let bytes = self
+        Ok(self
             .doc
-            .export(ExportMode::updates_owned(known.into_iter().collect()))?;
-        check_size(&bytes)?;
-        Ok(bytes)
+            .export(ExportMode::updates_owned(known.into_iter().collect()))?)
     }
     pub fn start_group(&mut self) -> Result<()> {
         self.undo.group_start()?;
@@ -1866,7 +1864,8 @@ fn shared_text(meta: &LoroMap) -> Result<LoroText> {
 fn invalid<T>(message: &str) -> Result<T> {
     Err(StateError::Invalid(message.into()))
 }
-fn check_size(bytes: &[u8]) -> Result<()> {
+/// Refuses a document, or bytes for one, larger than `MAX_SNAPSHOT_BYTES`.
+pub fn check_size(bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         Err(StateError::ResourceLimit)
     } else {

@@ -658,7 +658,11 @@ async fn merge(
             let changed = prior.is_none() || before != project.version();
             let snapshot = match prior {
                 Some(prior) if !changed => prior,
-                _ => project.snapshot()?,
+                _ => {
+                    let snapshot = project.snapshot()?;
+                    mindgrab_state::check_size(&snapshot)?;
+                    snapshot
+                }
             };
             Ok((snapshot, view.name, changed, project.head()))
         })
