@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{OnceCell, Semaphore, SemaphorePermit, watch};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, watch};
 use uuid::Uuid;
 
 #[derive(FromRow)]
@@ -279,17 +279,14 @@ fn declared_within(method: &str, headers: &HeaderMap) -> Result<()> {
 /// concurrent ones, from exhausting the server's memory.
 const MAX_BUFFERED_MERGE_BYTES: usize = 256 * 1024 * 1024;
 const BUDGET_UNIT: usize = 1024;
-pub(crate) fn merge_budget() -> Semaphore {
-    Semaphore::new(MAX_BUFFERED_MERGE_BYTES / BUDGET_UNIT)
+pub(crate) fn merge_budget() -> Arc<Semaphore> {
+    Arc::new(Semaphore::new(MAX_BUFFERED_MERGE_BYTES / BUDGET_UNIT))
 }
-/// Reserves room for a merge body in that budget until the request ends, and
-/// returns how much of it may be read. A body of unknown length is charged the
-/// whole budget. One larger than the budget could never be held, so it is too
-/// large; while others hold the room, the client is told to retry.
-fn reserve_merge<'a>(
-    app: &'a Backend,
-    headers: &HeaderMap,
-) -> Result<(SemaphorePermit<'a>, usize)> {
+/// Reserves room for a merge body in that budget, and returns how much of it
+/// may be read. A body of unknown length is charged the whole budget. One
+/// larger than the budget could never be held, so it is too large; while
+/// others hold the room, the client is told to retry.
+fn reserve_merge(app: &Backend, headers: &HeaderMap) -> Result<(OwnedSemaphorePermit, usize)> {
     let bytes = declared(headers).unwrap_or(MAX_BUFFERED_MERGE_BYTES);
     if bytes > MAX_BUFFERED_MERGE_BYTES {
         return Err(too_large());
@@ -297,9 +294,25 @@ fn reserve_merge<'a>(
     let units = bytes.div_ceil(BUDGET_UNIT).max(1) as u32;
     let held = app
         .merge_budget
-        .try_acquire_many(units)
+        .clone()
+        .try_acquire_many_owned(units)
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "busy"))?;
     Ok((held, bytes))
+}
+/// A body that keeps its room in the budget for as long as any copy of it is
+/// held: by the request, or by a merge still computing after the request went
+/// away.
+struct Reserved {
+    body: Bytes,
+    _room: OwnedSemaphorePermit,
+}
+impl AsRef<[u8]> for Reserved {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+fn reserved(body: Bytes, room: OwnedSemaphorePermit) -> Bytes {
+    Bytes::from_owner(Reserved { body, _room: room })
 }
 fn too_large() -> ApiError {
     ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large")
@@ -348,12 +361,11 @@ pub async fn rpc(
         _ => unreachable!(),
     }
     let user = app.auth.identify(&headers).await?;
-    // Held until the response, so the room covers the merge as well.
-    let (_held, body) = if method == "mergeProject" {
-        let (held, most) = reserve_merge(&app, &headers)?;
-        (Some(held), read_up_to(method, body, most).await?)
+    let body = if method == "mergeProject" {
+        let (room, most) = reserve_merge(&app, &headers)?;
+        reserved(read_up_to(method, body, most).await?, room)
     } else {
-        (None, read(method, body).await?)
+        read(method, body).await?
     };
     match method {
         "createProject" => {
@@ -1095,5 +1107,31 @@ async fn watch(
         {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A merge still computing on a copy of the body keeps the body's room,
+    /// though the request that read it has gone away.
+    #[tokio::test]
+    async fn a_body_keeps_its_room_while_any_copy_of_it_is_held() {
+        let budget = Arc::new(Semaphore::new(4));
+        let room = budget.clone().try_acquire_many_owned(3).unwrap();
+        let body = reserved(Bytes::from_static(b"snapshot"), room);
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let copy = body.clone();
+        let work = tokio::task::spawn_blocking(move || {
+            wait.recv().unwrap();
+            copy.len()
+        });
+        // The request is cancelled: its copy goes, the merge's stays.
+        drop(body);
+        assert_eq!(budget.available_permits(), 1);
+        release.send(()).unwrap();
+        assert_eq!(work.await.unwrap(), 8);
+        assert_eq!(budget.available_permits(), 4);
     }
 }

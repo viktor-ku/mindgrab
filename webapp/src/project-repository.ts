@@ -637,9 +637,9 @@ class ProjectSession {
       })
       .finally(() => {
         this.#changingStorage = false;
-        // Include edits made while the first full-state transaction committed.
-        if (this.#local && !this.#storageChangeFailed)
-          this.#requestFull().catch(() => {});
+        // Include edits made while the first full-state transaction committed;
+        // until it commits, later edits go to it too.
+        if (this.#local && !this.#storageChangeFailed) this.#standIn();
       });
     this.#track(this.#storageChange, true);
   }
