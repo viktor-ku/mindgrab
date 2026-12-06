@@ -34,7 +34,7 @@ pub struct Backend {
     pub config: Config,
     pub changes: broadcast::Sender<String>,
     compute: Compute,
-    merge_budget: tokio::sync::Semaphore,
+    merge_budget: Arc<tokio::sync::Semaphore>,
     share_builds: projects::ShareBuilds,
     shared_links: projects::SharedLinks,
 }
